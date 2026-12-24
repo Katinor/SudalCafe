@@ -68,6 +68,28 @@ namespace SudalCafeQA
             return scene.GetRootGameObjects();
         }
 
+        [TestCase("06_Dal", "Temp_Dal", "Temp_Dal")]
+        [TestCase("07_Bangul", "Temp_Bangul", "Temp_Bangul")]
+        [TestCase("08_Nokdu", "Temp_Nokdu", "Temp_Nokdu")]
+        [TestCase("09_Podo", "Temp_Podo", "Temp_Podo")]
+        [TestCase("12_Bitsol", "Temp_Bitsol", "Temp_Bitsol")]
+        [TestCase("13_Dodam", "Temp_Dodam", "Temp_Dodam")]
+        [TestCase("14_Miru", "Temp_Miru", "Temp_Miru")]
+        [TestCase("52_Bori", "BoriActor", "BoriActor")]
+        [TestCase("54_Gureum", "WolfActor_Lite", "WolfActor")]
+        public void 손님_모델과_초상화_연결(string key, string model, string portrait)
+        {
+            var guest = new SerializedObject(Asset(Root + "CustomerSO/" + key + ".asset"));
+            var actor = Field(guest, "_actorPrefab").objectReferenceValue as Component;
+            var face = Field(guest, "_faceIcon").objectReferenceValue as Sprite;
+            Assert.IsTrue(actor != null && face != null, key + " 모델 또는 초상화 누락");
+            Assert.AreEqual("Assets/Resources/Prefabs/" + model + ".prefab", AssetDatabase.GetAssetPath(actor.gameObject));
+            Assert.AreEqual("Assets/Resources/Images/CustomerFaces/" + portrait + ".png", AssetDatabase.GetAssetPath(face));
+            var renderers = actor.GetComponentsInChildren<Renderer>(true);
+            Assert.IsTrue(renderers.Length > 0 && renderers.All(r => r.sharedMaterials.All(m => m != null)),
+                key + " 렌더러 또는 재질 누락");
+        }
+
         [Test]
         public void TC_001_빌드_첫_활성_씬()
         {
@@ -92,12 +114,29 @@ namespace SudalCafeQA
         public void TC_015_영업시간과_안내설정()
         {
             var gm = new SerializedObject(ComponentOf(SceneRoots(), "CGameManager"));
-            Assert.IsTrue(Field(gm, "_useOpeningTutorial").boolValue);
-            string[] keys = { "_firstDayDuration", "_secondDayDuration", "_thirdDayDuration",
-                "_fourthDayDuration", "_fifthDayDuration", "_businessDuration", "_closingDuration" };
-            float[] seconds = { 30, 45, 60, 90, 120, 180, 15 };
-            for (int i = 0; i < keys.Length; i++)
-                Assert.AreEqual(seconds[i], Field(gm, keys[i]).floatValue, keys[i]);
+            var errors = new List<string>();
+            if (!Field(gm, "_useOpeningTutorial").boolValue)
+                errors.Add("초반 영업 안내가 꺼져 있습니다.");
+
+            void CheckSeconds(string label, string key, float expected)
+            {
+                float actual = Field(gm, key).floatValue;
+                if (actual != expected)
+                    errors.Add($"{label} ({key}) 기대 {expected}초, 실제 {actual}초");
+            }
+
+            CheckSeconds("1일차", "_firstDayDuration", 30);
+            CheckSeconds("2일차", "_secondDayDuration", 40);
+            CheckSeconds("3일차", "_thirdDayDuration", 50);
+            CheckSeconds("4일차", "_fourthDayDuration", 60);
+            CheckSeconds("5일차", "_fifthDayDuration", 75);
+            CheckSeconds("6일차", "_sixthDayDuration", 90);
+            CheckSeconds("7일차", "_seventhDayDuration", 105);
+            CheckSeconds("8일차", "_eighthDayDuration", 120);
+            CheckSeconds("9일차", "_ninthDayDuration", 150);
+            CheckSeconds("10일차 이후", "_businessDuration", 180);
+            CheckSeconds("마감 정리", "_closingDuration", 15);
+            Assert.IsEmpty(errors, string.Join(Environment.NewLine, errors));
         }
 
         // 음료 파일명, 화면 이름, 기본가, 기본 재료, 마지막 토핑

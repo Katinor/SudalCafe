@@ -36,8 +36,8 @@ public partial class MobileAutoTest
         {
             var fields=play.Data.Split(',');
             page.Append("<div class='metrics'>");
-            void Metric(string title,int index) => page.Append($"<div>{title}<b>{fields[index]}</b></div>");
-            Metric("최소 FPS",1); Metric("평균 FPS",2); Metric("최고 FPS",3); Metric("최장 지연 (ms)",4);
+            void Metric(string title,int index) => page.Append($"<div>{title}<b>{(fields[index]==""?"—":fields[index])}</b></div>");
+            Metric("최소 FPS",1); Metric("평균 FPS",2); Metric("최고 FPS (1초)",3); Metric("최장 지연 (ms)",4);
             page.Append("</div>");
         }
         else page.Append("<p>측정된 일반속도 플레이 구간이 없어요.</p>");
@@ -54,8 +54,25 @@ public partial class MobileAutoTest
                 .Append(Html(names.TryGetValue(id,out var name)?name:"")).Append($"<b>{label}</b></summary><pre>")
                 .Append(Html(r.Detail)).Append("</pre></details>");
         }
-        page.Append("</section><section class='fps'><h2>연속 영업 시간별 기록</h2>")
-            .Append("<div class='table'><table><thead><tr><th>구간</th><th>최소 FPS</th><th>평균 FPS</th><th>최고 FPS</th><th>Unity 메모리<br>(MiB)</th></tr></thead><tbody>");
+        page.Append("</section><section class='fps'><h2>배터리 온도 · 전체 검사</h2>");
+        if(batteryPoints.Count>0)
+        {
+            var first=batteryPoints[0];
+            var last=batteryPoints.Last();
+            page.Append("<div class='metrics'>");
+            void Temperature(string name,double? value)=>page.Append($"<div>{name}<b>{Degrees(value)}</b></div>");
+            Temperature("시작",StartTemp);
+            Temperature("종료",last.temp);
+            Temperature("최고",PeakTemp);
+            Temperature("평균",MeanTemp);
+            Temperature("시작 대비",last.temp-StartTemp);
+            page.Append("</div><footer>Android 열 상태 ").Append(Heat(first.heat)).Append(" → ").Append(Heat(last.heat))
+                .Append(" · 최고 ").Append(Heat(batteryPoints.Max(p=>p.heat)))
+                .Append(" &nbsp; | &nbsp; ").Append(first.charging).Append(" → ").Append(last.charging)
+                .Append("<br>시작·종료, 10초 간격 및 구간 종료 시 측정한 온도 중 유효한 값만 집계합니다. 미측정 값은 — 로 표시합니다.</footer>");
+        }
+        page.Append("<h2>연속 영업 시간별 기록</h2>")
+            .Append("<div class='table'><table><thead><tr><th>구간</th><th>최소 FPS</th><th>평균 FPS</th><th>최고 FPS</th><th>Unity 메모리<br>(MiB)</th><th>배터리 온도</th><th>시작 대비</th><th>열 상태</th><th>충전 상태</th></tr></thead><tbody>");
         for(int i=0;i<CheckpointMinutes.Length;i++)
         {
             int from=i==0?0:CheckpointMinutes[i-1];
@@ -64,12 +81,14 @@ public partial class MobileAutoTest
             {
                 var point=checkpoints[i];
                 var fps=point.frames.Split(',');
-                page.Append($"<td>{fps[1]}</td><td>{fps[2]}</td><td>{fps[3]}</td><td>{point.memory}</td>");
+                var b=point.battery;
+                page.Append($"<td>{fps[1]}</td><td>{fps[2]}</td><td>{(fps[3]==""?"—":fps[3])}</td><td>{point.memory}</td>")
+                    .Append($"<td>{Degrees(b.temp)}</td><td>{Degrees(b.temp-StartTemp)}</td><td>{Heat(b.heat)}</td><td>{b.charging}</td>");
             }
-            else page.Append("<td colspan='4'>미측정</td>");
+            else page.Append("<td colspan='8'>미측정</td>");
             page.Append("</tr>");
         }
-        page.Append("</tbody></table></div><footer>FPS는 각 구간의 통계이며 메모리는 구간 종료 시점의 Unity 할당량입니다.</footer>")
+        page.Append("</tbody></table></div><footer>FPS는 구간 통계이며 메모리와 배터리는 구간 종료 시점 기준입니다. 온도 변화는 전체 검사 시작 시점과 비교합니다.</footer>")
             .Append("<h2>구간별 성능</h2><div class='table'><table><thead><tr><th>구간</th><th>프레임 수</th>")
             .Append("<th>최소 FPS</th><th>평균 FPS</th><th>최고 FPS</th><th>최장 지연<br>(ms)</th><th>100ms 초과<br>(회)</th></tr></thead><tbody>");
         void Row(string name,Meter m)
@@ -80,7 +99,7 @@ public partial class MobileAutoTest
         }
         Row("전체",all); Row("일반속도 플레이",play);
         foreach(var pair in meters) Row(pair.Key,pair.Value);
-        page.Append("</tbody></table></div><footer>측정한 프레임 기준 · 빈 구간은 — 로 표시</footer></section></main></body></html>");
+        page.Append("</tbody></table></div><footer>최고 FPS는 연속 1초 이동평균의 최고값입니다. 1초 미만이면 최고 FPS를 — 로 표시합니다.</footer></section></main></body></html>");
         File.WriteAllText(FileAt("report.html"),page.ToString(),new UTF8Encoding(false));
 #if UNITY_ANDROID && !UNITY_EDITOR
         MobileReportLauncher.Pending=run;
