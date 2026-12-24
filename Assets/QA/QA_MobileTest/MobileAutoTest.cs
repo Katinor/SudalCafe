@@ -259,17 +259,34 @@ public partial class MobileAutoTest
     sealed class Meter
     {
         public int count, slow;
-        double total, shortest=double.MaxValue, longest;
+        readonly Queue<double> window=new Queue<double>();
+        double total, longest, windowSeconds, peak;
+        int lastFrame;
         public void Add(double seconds)
         {
-            if(seconds<=0) return;
+            if(seconds<=0 || double.IsNaN(seconds) || double.IsInfinity(seconds)) return;
+            int frame=Time.frameCount;
+            if(count>0 && frame==lastFrame) return;
+            // 서로 떨어진 플레이 구간을 하나의 1초 표본으로 합치지 않는다.
+            if(frame!=lastFrame+1)
+            {
+                window.Clear();
+                windowSeconds=0;
+            }
+            lastFrame=frame;
             count++; total+=seconds;
-            shortest=Math.Min(shortest,seconds);
             longest=Math.Max(longest,seconds);
             if(seconds>.1) slow++;
+            // 매 프레임에서 최근 1초를 채우는 완전한 프레임들의 평균을 비교한다.
+            window.Enqueue(seconds);
+            windowSeconds+=seconds;
+            while(window.Count>1 && windowSeconds-window.Peek()>=1)
+                windowSeconds-=window.Dequeue();
+            if(windowSeconds>=1) peak=Math.Max(peak,window.Count/windowSeconds);
         }
-        public string Data => count==0 ? "0,,,,,0" : FormattableString.Invariant($"{count},{1/longest:F2},{count/total:F2},{1/shortest:F2},{longest*1000:F2},{slow}");
-        public string Summary => count==0 ? "표본 없음" : $"최소 {1/longest:F1} 평균 {count/total:F1} 최고 {1/shortest:F1} FPS / 최대 {longest*1000:F1}ms / 100ms 초과 {slow}회";
+        string PeakText => peak>0 ? peak.ToString("F2",CultureInfo.InvariantCulture) : "";
+        public string Data => count==0 ? "0,,,,,0" : FormattableString.Invariant($"{count},{1/longest:F2},{count/total:F2},{PeakText},{longest*1000:F2},{slow}");
+        public string Summary => count==0 ? "표본 없음" : $"최소 {1/longest:F1} 평균 {count/total:F1} 최고(1초) {(peak>0?PeakText:"—")} FPS / 최대 {longest*1000:F1}ms / 100ms 초과 {slow}회";
     }
     readonly Meter all=new Meter(), play=new Meter();
     readonly Dictionary<string,Meter> meters=new Dictionary<string,Meter>();
@@ -293,6 +310,11 @@ public partial class MobileAutoTest
         if(playing) play.Add(duration);
         if(playing && duration>0 && (selected.Contains(166) || selected.Contains(167) || frameDistribution)) samples.Add(duration);
         meters[section].Add(duration);
+        if(Now>=nextBattery)
+        {
+            ReadBattery("정기");
+            nextBattery=began+10*(Math.Floor((Now-began)/10)+1);
+        }
     }
     CaseResult GetResult(int id) => results.TryGetValue(id,out var result)
         ? result : new CaseResult(Outcome.Skip,$"선행 단계 미완료 (M-{current:000} {step})",0);
@@ -316,7 +338,7 @@ public partial class MobileAutoTest
         Lines("log.txt",logs);
         int Count(Outcome status) => ids.Count(i=>GetResult(i).Status==status);
         string summary=$"Pass {Count(Outcome.Pass)} / Fail {Count(Outcome.Fail)} / Skip {Count(Outcome.Skip)} / {Now-began:F1}s";
-        Lines("summary.txt",new[]{summary,DeviceInfo(),"전체 "+all.Summary,"일반속도 플레이 "+play.Summary,folder});
+        Lines("summary.txt",new[]{summary,DeviceInfo(),"전체 "+all.Summary,"일반속도 플레이 "+play.Summary,BatterySummary(),folder});
         Debug.Log("[MobileQA] "+summary+" "+folder);
         try { SavePhoneReport(ids,Now-began); }
         catch(Exception error) { Debug.LogWarning("[MobileQA] 결과 화면 저장 실패 "+error.Message); }
@@ -697,7 +719,8 @@ public partial class MobileAutoTest
         Section("씬 로딩");
         gcStart=GC.CollectionCount(0);
         batteryStart=SystemInfo.batteryLevel;
-        if(selected.Contains(174)) thermalStart=Thermal();
+        ReadBattery("시작");
+        nextBattery=began+10;
         frames=Time.frameCount;
 
         bool interrupted=false;
@@ -738,6 +761,7 @@ public partial class MobileAutoTest
     }
     void FinishReport()
     {
+        ReadBattery("종료");
         if(all.count>0)
         {
             Result(83,Outcome.Pass,"전체 "+all.Summary);
@@ -1163,7 +1187,63 @@ public partial class MobileAutoTest
 
     int gcStart;
     float batteryStart;
-    int thermalStart;
+    double nextBattery;
+    readonly List<BatteryPoint> batteryPoints=new List<BatteryPoint>();
+    static readonly string[] heatNames={"정상","경미","중간","심각","위험","긴급","종료"};
+    static string Heat(int level)=>level>=0 && level<heatNames.Length ? $"{level} {heatNames[level]}" : "미지원";
+    static string Degrees(double? value)=>value.HasValue ? value.Value.ToString("F1",CultureInfo.InvariantCulture)+"°C" : "—";
+    struct BatteryPoint
+    {
+        public double? temp;
+        public int heat;
+        public string charging;
+        public string Fields(double? baseline)=>FormattableString.Invariant($"{temp:F1},{temp-baseline:F1},{Heat(heat)},{charging}");
+    }
+    double? StartTemp=>batteryPoints.Count==0 ? null : batteryPoints[0].temp;
+    double? PeakTemp=>batteryPoints.Max(p=>p.temp);
+    double? MeanTemp=>batteryPoints.Average(p=>p.temp);
+    string BatterySummary()
+    {
+        if(batteryPoints.Count==0) return "배터리 미측정";
+        var first=batteryPoints[0];
+        var last=batteryPoints.Last();
+        return $"배터리 시작 {Degrees(first.temp)} / 종료 {Degrees(last.temp)} / 최고 {Degrees(PeakTemp)} / 평균 {Degrees(MeanTemp)} / 변화 {Degrees(last.temp-first.temp)}"
+            +$" / 열 상태 {Heat(first.heat)} → {Heat(last.heat)} (최고 {Heat(batteryPoints.Max(p=>p.heat))}) / {first.charging} → {last.charging}";
+    }
+    BatteryPoint ReadBattery(string label)
+    {
+        var point=new BatteryPoint{heat=-1,charging="알 수 없음"};
+        double elapsed=Now-began;
+        try
+        {
+            point.heat=Thermal();
+            switch(SystemInfo.batteryStatus)
+            {
+                case BatteryStatus.Charging: point.charging="충전 중"; break;
+                case BatteryStatus.Full: point.charging="완충"; break;
+                case BatteryStatus.Discharging: point.charging="방전 중"; break;
+                case BatteryStatus.NotCharging: point.charging="충전 안 함"; break;
+            }
+#if UNITY_ANDROID && !UNITY_EDITOR
+            using(var player=new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+            using(var activity=player.GetStatic<AndroidJavaObject>("currentActivity"))
+            using(var report=new AndroidJavaClass("cafe.qa.ReportActivity"))
+            {
+                int raw=report.CallStatic<int>("batteryTenths",activity);
+                if(raw!=int.MinValue) point.temp=raw/10d;
+            }
+#endif
+        }
+        catch(Exception e) { if(batteryPoints.Count==0) logs.Add("배터리 측정 불가 "+e.Message); }
+        batteryPoints.Add(point);
+        try
+        {
+            string header=batteryPoints.Count==1 ? "검사 경과초,시점,검사 구간,배터리 온도(°C),시작 대비(°C),Android 열 상태,충전 상태\n" : "";
+            File.AppendAllText(FileAt("battery.csv"),header+FormattableString.Invariant($"{elapsed:F2},{label},{Csv(section)},{point.Fields(StartTemp)}\n"),new UTF8Encoding(true));
+        }
+        catch(Exception e) { logs.Add("배터리 기록 실패 "+e.Message); }
+        return point;
+    }
     readonly List<double> samples=new List<double>();
     static int Thermal()
     {
@@ -1197,9 +1277,8 @@ public partial class MobileAutoTest
         }
         if(selected.Contains(174))
         {
-            int end=Thermal();
-            if(thermalStart<0 || end<0) Skip(174,"Android 열 상태 API 미지원");
-            else Verify(174,true,$"Android 열 상태 {thermalStart} → {end} (0 정상, 6 종료)");
+            if(batteryPoints[0].heat<0 || batteryPoints.Last().heat<0) Skip(174,"Android 열 상태 API 미지원 / "+BatterySummary());
+            else Verify(174,true,BatterySummary());
         }
         if(selected.Contains(175))
         {
@@ -1395,7 +1474,9 @@ public partial class MobileAutoTest
         if(selected.Contains(264)) yield return Guard(264,"가구",FurnitureObjects());
         if(!NeedsFriends) yield break;
         yield return Guard(24,"단골",Friends(),19,21,22,23,24,34,35,46,47,54,63,121,160,135,136,137,138,139,140,141,142,143,144,146,147,148,149,150,151,152,153,154,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245);
-        if(RangeSelected(194,198)) yield return Guard(194,"영문 UI",ActionStep(EnglishPanels),194,196,197,198);
+        if(selected.Contains(194)) yield return Guard(194,"언어 변경과 진행 데이터",ActionStep(LanguageProgress));
+        foreach(int id in new[]{196,197,198})
+            if(selected.Contains(id)) yield return Guard(id,"영문 UI",ActionStep(()=>EnglishPanel(id)));
         if(NeedsSave || NeedsStress) yield return Guard(66,"저장",Storage(),66,67,68,69,70,71,72,73,74,75,76,122,127,145,155,163,164,248,249,250,251,252,253,254,255);
         if(!NeedsStress) yield break;
         Put(gm,"_canSave",false);
@@ -2290,9 +2371,9 @@ public partial class MobileAutoTest
     }
 
     static readonly int[] CheckpointMinutes={10,30,60};
-    readonly List<(int minute,string frames,string memory)> checkpoints=new List<(int,string,string)>();
+    readonly List<(int minute,string frames,string memory,BatteryPoint battery)> checkpoints=new List<(int,string,string,BatteryPoint)>();
     readonly List<string> checkpointRows=new List<string>{
-        "시점(분),실제 경과초,구간 시작(분),Unity 할당 메모리(MiB),프레임 수,최소 FPS,평균 FPS,최고 FPS,최장 지연(ms),100ms 초과 횟수,누적 최소 FPS,누적 평균 FPS,누적 최고 FPS"
+        "시점(분),실제 경과초,구간 시작(분),Unity 할당 메모리(MiB),프레임 수,최소 FPS,평균 FPS,최고 FPS,최장 지연(ms),100ms 초과 횟수,누적 최소 FPS,누적 평균 FPS,누적 최고 FPS,배터리 온도(°C),시작 대비(°C),Android 열 상태,충전 상태"
     };
 
     void SaveCheckpoint(double elapsed,Meter interval,Meter cumulative)
@@ -2301,9 +2382,10 @@ public partial class MobileAutoTest
         int from=checkpoints.Count==0 ? 0 : checkpoints.Last().minute;
         string memory=(Profiler.GetTotalAllocatedMemoryLong()/1048576d).ToString("F2",CultureInfo.InvariantCulture);
         string data=interval.Data;
-        checkpoints.Add((minute,data,memory));
+        var battery=ReadBattery($"연속 영업 {minute}분");
+        checkpoints.Add((minute,data,memory,battery));
         string total=string.Join(",",cumulative.Data.Split(',').Skip(1).Take(3));
-        checkpointRows.Add(FormattableString.Invariant($"{minute},{elapsed:F3},{from},{memory},{data},{total}"));
+        checkpointRows.Add(FormattableString.Invariant($"{minute},{elapsed:F3},{from},{memory},{data},{total},{battery.Fields(StartTemp)}"));
         // 다음 지점까지 기다리지 않고 각 측정 시점에 파일을 갱신한다.
         Lines("checkpoints.csv",checkpointRows);
     }

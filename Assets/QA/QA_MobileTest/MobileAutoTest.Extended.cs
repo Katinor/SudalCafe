@@ -230,12 +230,21 @@ public partial class MobileAutoTest
             finally { Call(hero,"CloseRecipeBook"); }
         });
     }
-    void EnglishPanels()
+    void LanguageProgress()
     {
         int cash=Int(gm,"Balance"),day=Int(gm,"CurrentDay");
         var before=FriendStates();
+        string prior=Language;
+        bool SameProgress()=>cash==Int(gm,"Balance") && day==Int(gm,"CurrentDay") && before.SequenceEqual(FriendStates());
+        bool kept=false;
+        InEnglish(()=>{ kept=Language=="en" && SameProgress(); });
+        Verify(194,kept && Language==prior && SameProgress(),"영어 전환 및 원래 언어 복원 후 잔액·일차·단골 기록");
+    }
+
+    void EnglishPanel(int id)
+    {
         InEnglish(()=>{
-            if(selected.Contains(196))
+            if(id==196)
             {
                 var dialogue=Get(ui,"GuestDialogue");
                 var label=(TMP_Text)Get(dialogue,"_line");
@@ -259,13 +268,14 @@ public partial class MobileAutoTest
                 }
                 finally { label.text=original; }
             }
-            if(selected.Contains(197))
+            if(id==197)
             {
-                var note=Get(ui,"FriendNotebook");
                 Call(hero,"TryOpenFriendNotebook");
                 try
                 {
-                    bool ok=Yes(note,"IsOpen");
+                    var note=Get(ui,"FriendNotebook");
+                    Check(note!=null && Yes(note,"IsOpen"),"영문 친구 노트 열기 실패");
+                    bool ok=true;
                     for(int i=0;i<8;i++)
                     {
                         Call(note,"ShowFriend",i);
@@ -276,13 +286,14 @@ public partial class MobileAutoTest
                 }
                 finally { Call(hero,"CloseFriendNotebook"); }
             }
-            if(selected.Contains(198))
+            if(id==198)
             {
-                var board=Get(ui,"AchievementBoard");
                 Call(hero,"TryOpenAchievementBoard");
                 try
                 {
-                    bool ok=Yes(board,"IsOpen");
+                    var board=Get(ui,"AchievementBoard");
+                    Check(board!=null && Yes(board,"IsOpen"),"영문 도장판 열기 실패");
+                    bool ok=true;
                     for(int tab=0;tab<3;tab++)
                     {
                         Call(board,"SelectTab",tab);
@@ -294,7 +305,6 @@ public partial class MobileAutoTest
                 finally { Call(hero,"CloseAchievementBoard"); }
             }
         });
-        Verify(194,cash==Int(gm,"Balance") && day==Int(gm,"CurrentDay") && before.SequenceEqual(FriendStates()),"언어 변경 전후 잔액·일차·단골 기록");
     }
 
     void CheckFeverTiers()
