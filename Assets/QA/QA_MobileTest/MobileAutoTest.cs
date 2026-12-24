@@ -37,16 +37,17 @@ public partial class MobileAutoTest
     bool RotateDevice => selected.Contains(65);
     bool AnyOf(params int[] ids) => ids.Any(selected.Contains);
     bool NeedsTraffic => AnyOf(44,77,78,81,82,85,104,173);
-    bool NeedsLoad => NeedsTraffic || AnyOf(9,86,87,171);
+    bool NeedsLoad => NeedsTraffic || AnyOf(86,87,171);
     bool NeedsTray => NeedsLoad || AnyOf(15,30,62,112,113);
-    bool NeedsCrowd => NeedsTray || AnyOf(31,43,45,53,55,61,103,105,111) || selected.Contains(195);
+    bool NeedsSix => NeedsLoad || AnyOf(31,43,45,61,103,105,111);
+    bool NeedsCrowd => NeedsTray || NeedsSix || AnyOf(53,55,195);
     bool NeedsStress => NeedsCrowd || AnyOf(39,48,49,50,51,65,88,169);
     bool NeedsSave => RangeSelected(66,76) || AnyOf(122,127,145,155,163,164) || RangeSelected(248,255);
     bool NeedsFriends => NeedsStress || NeedsSave || AnyOf(19,21,22,23,24,34,35,46,47,54,63,121,160) || RangeSelected(135,154) || AnyOf(194,196,197,198) || RangeSelected(231,245);
     bool NeedsShop => NeedsFriends || AnyOf(16,17,18,20,27,36,37,59,60,64,158,159) || RangeSelected(123,134) || AnyOf(199,262,264) || RangeSelected(218,230);
     bool NeedsDays => NeedsShop || AnyOf(10,11,12,13,14,79,80,106,107,108,110,170) || RangeSelected(115,120) || selected.Contains(176) || RangeSelected(178,190) || selected.Contains(261);
     bool NeedsClose => NeedsDays || AnyOf(8,52,99,161);
-    bool NeedsServe => NeedsClose || AnyOf(6,7,28,29,42,102,114,156,157) || selected.Contains(177);
+    bool NeedsServe => NeedsClose || AnyOf(6,7,9,28,29,42,102,114,156,157) || selected.Contains(177);
     bool NeedsCup => NeedsServe || AnyOf(4,5,32,33,40);
     bool NeedsOrder => NeedsCup || AnyOf(41,101);
     bool NeedsOpen => NeedsOrder || AnyOf(3,26,83,84,89,90,92,93,94,95,109,165,166,167,168,174,175) || RangeSelected(191,193) || RangeSelected(200,217) || RangeSelected(256,260) || AnyOf(263,265);
@@ -215,6 +216,15 @@ public partial class MobileAutoTest
     }
     void Skip(int n,string reason) => Result(n,Outcome.Skip,reason);
     void Capture(int n,string why)
+    {
+        try { SaveEvidence(n,why); }
+        catch(Exception e)
+        {
+            logs.Add($"M-{n:000} 실패 자료 저장 오류 {e.Message}");
+            Result(results.ContainsKey(94)?93:94,Outcome.Fail,e.Message);
+        }
+    }
+    void SaveEvidence(int n,string why)
     {
         string stamp="M"+n.ToString("000")+"_"+Time.frameCount;
         string state;
@@ -599,6 +609,72 @@ public partial class MobileAutoTest
     [Test, Timeout(ScenarioTimeoutMs)] public void M_264_가구_회수_반복_객체_수() => CheckResult(264);
     [Test, Timeout(ScenarioTimeoutMs)] public void M_265_예외_로그_유형별_집계() => CheckResult(265);
 
+    // 타임아웃도 해당 단계의 끝까지 해제한다. 실패한 Wait 다음 줄을 실행하면
+    // 아직 준비되지 않은 게임 상태를 정상으로 간주하게 된다.
+    static IEnumerator RunGroup(IEnumerator work,Action<Exception> failed)
+    {
+        var stack=new Stack<IEnumerator>();
+        stack.Push(work);
+        try
+        {
+            while(stack.Count>0)
+            {
+                object next;
+                try
+                {
+                    var item=stack.Peek();
+                    if(!item.MoveNext())
+                    {
+                        stack.Pop();
+                        (item as IDisposable)?.Dispose();
+                        continue;
+                    }
+                    next=item.Current;
+                }
+                catch(Exception e) { failed(e); yield break; }
+                if(next is IEnumerator sub) stack.Push(sub);
+                else yield return next;
+            }
+        }
+        finally
+        {
+            while(stack.Count>0)
+            {
+                try { (stack.Pop() as IDisposable)?.Dispose(); }
+                catch(Exception e) { failed(e); }
+            }
+        }
+    }
+
+    void Block(string reason,params int[] ids)
+    {
+        foreach(int id in ids)
+            if(selected.Contains(id) && !results.ContainsKey(id)) Skip(id,reason);
+    }
+    void FailedStep(Exception exception,params int[] dependents)
+    {
+        var error=exception.GetBaseException();
+        Debug.Log("[MobileQA] "+error);
+        selected.Add(current);
+        Result(current,Outcome.Fail,step+" / "+error.Message);
+        Capture(current,error.ToString());
+        Block($"선행 M-{current:000} 실패 / {error.Message}",dependents);
+    }
+    static IEnumerator ActionStep(Action action) { action(); yield break; }
+    IEnumerator Guard(int id,string label,IEnumerator work,params int[] dependents)
+    {
+        var context=(current,step,at);
+        Begin(id,label);
+        try
+        {
+            yield return RunGroup(work,e=>{
+                FailedStep(e,dependents);
+                Block($"선행 M-{current:000} 실패 / {e.GetBaseException().Message}",id);
+            });
+        }
+        finally { (current,step,at)=context; }
+    }
+
     [UnitySetUp]
     public IEnumerator RunScenarioOnce()
     {
@@ -624,35 +700,17 @@ public partial class MobileAutoTest
         if(selected.Contains(174)) thermalStart=Thermal();
         frames=Time.frameCount;
 
-        var stack=new Stack<IEnumerator>();
-        stack.Push(Plan());
+        bool interrupted=false;
+        var run=RunGroup(Plan(),e=>{ interrupted=true; FailedStep(e); });
         int previousSleep=Screen.sleepTimeout;
         float previousVolume=AudioListener.volume;
         try
         {
             Screen.sleepTimeout=SleepTimeout.NeverSleep;
             AudioListener.volume=previousVolume*TestVolumeScale;
-            while(stack.Count>0)
+            while(run.MoveNext())
             {
-                object next=null;
-                try
-                {
-                    var item=stack.Peek();
-                    if(!item.MoveNext()){stack.Pop(); (item as IDisposable)?.Dispose();continue;}
-                    next=item.Current;
-                }
-                catch(Exception e)
-                {
-                    var error=e.GetBaseException();
-                    Debug.Log("[MobileQA] "+error);
-                    // 선택하지 않은 준비 단계가 중단된 경우에도 원인과 재검사 대상을 남긴다.
-                    selected.Add(current);
-                    Result(current,Outcome.Fail,step+" / "+error.Message);
-                    Capture(current,error.ToString());
-                    break;
-                }
-                if(next is IEnumerator sub) { stack.Push(sub); continue; }
-                yield return next;
+                yield return run.Current;
                 Sample();
             }
             yield return null;
@@ -662,7 +720,7 @@ public partial class MobileAutoTest
                 double until=Now+4;
                 while(Now<until && Directory.GetFiles(folder,"*.png").Length==0) yield return null;
             }
-            planFinished=stack.Count==0;
+            planFinished=!interrupted;
             FinishReport();
             completed=true;
         }
@@ -674,7 +732,7 @@ public partial class MobileAutoTest
             LogAssert.ignoreFailingMessages=ignore;
             Time.timeScale=oldScale;
             if(changedOrientation) Screen.orientation=oldOrientation;
-            while(stack.Count>0) (stack.Pop() as IDisposable)?.Dispose();
+            (run as IDisposable)?.Dispose();
             if(!File.Exists(FileAt("results.csv"))) Report();
         }
     }
@@ -686,6 +744,8 @@ public partial class MobileAutoTest
             if(play.count>0) Result(84,Outcome.Pass,"일반속도 플레이 "+play.Summary);
             Debug.Log("[MobileQA] FPS 전체 "+all.Summary+" / 일반속도 플레이 "+play.Summary);
         }
+        if(playing || play.count>0)
+            Verify(9,play.count>0,$"일반속도 {play.Summary} / Unity 할당 {Profiler.GetTotalAllocatedMemoryLong()/1048576f:F1} MB");
         PerfReport();
         ExtraPerformanceReport();
         if(Application.isBatchMode) logs.Add("배치 실행의 FPS는 실제 기기 렌더링 성능과 다릅니다.");
@@ -713,9 +773,11 @@ public partial class MobileAutoTest
     void Probe(int id,Func<bool> test,string detail)
     {
         if(!selected.Contains(id)) return;
+        var context=(current,step,at);
         Begin(id,detail);
         try { Verify(id,test(),detail); }
         catch(Exception e) { Verify(id,false,detail+" / "+e.GetBaseException().Message); }
+        finally { (current,step,at)=context; }
     }
 
     void SimulateResume()
@@ -1240,7 +1302,7 @@ public partial class MobileAutoTest
         Verify(57,!buttons[0].Overlaps(buttons[1]),"시작과 슬롯 버튼 겹침");
         Verify(58,buttons.All(r=>Inside(r,Screen.safeArea)),"타이틀 버튼 안전영역 "+Screen.safeArea);
         Verify(91,SceneManager.GetActiveScene().GetRootGameObjects().SelectMany(g=>g.GetComponentsInChildren<MonoBehaviour>(true)).All(x=>x),"씬 비활성 오브젝트 포함 스크립트 검사");
-        if(AnyOf(246,247)) SlotPreferenceChecks();
+        if(AnyOf(246,247)) yield return Guard(246,"슬롯 설정",ActionStep(SlotPreferenceChecks),246,247);
         if(!NeedsOpen && !AnyOf(1,2,25,38)) yield break;
         Begin(2,"슬롯 선택 및 QA 파일로 시작");
         var title=Get(hero,"_titleSaveSlots");
@@ -1264,7 +1326,7 @@ public partial class MobileAutoTest
         Verify(25,Int(gm,"CurrentDay")==0 && Obj.FindObjectsOfType(Game("CCafeOtter")).Length==1,"시작 연타 후 여울 1명, 0일차 유지");
         yield return null;
         if(!NeedsOpen) yield break;
-        if(RangeSelected(191,193) || RangeSelected(200,211) || selected.Contains(263)) yield return OptionsChecks();
+        if(RangeSelected(191,193) || RangeSelected(200,211) || selected.Contains(263)) yield return Guard(200,"설정 검사",OptionsChecks(),191,192,193,200,201,202,203,204,205,206,207,208,209,210,211,263);
         Probe(165,()=>{
             var settings=Find("CAudioSettingsUI");
             Call(settings,"Open");
@@ -1278,7 +1340,7 @@ public partial class MobileAutoTest
         var menu=Get(ui,"Menu");
         var confirm=(Button)Get(menu,"_startButton");
         yield return Wait(()=>Yes(menu,"IsOpen") && confirm && confirm.isActiveAndEnabled,"영업 확인");
-        if(RangeSelected(212,216)) CheckModeMenu();
+        if(RangeSelected(212,216)) yield return Guard(212,"모드 선택",ActionStep(CheckModeMenu),212,213,214,215,216);
         Click(confirm);
         if(selected.Contains(26)) for(int i=0;i<4;i++) Call(hero,"TryStartBusiness");
         Time.timeScale=1;
@@ -1296,33 +1358,54 @@ public partial class MobileAutoTest
         Probe(109,()=>Get(Get(shoot,"_drinkMaker"),"CurrentDrink")==null && !Try(tray,"TryStore",null,Cup,0,false)
             && Items(tray,"_drinks").All(d=>d==null),"영업 중 빈 컵 보관 거부");
         if(!NeedsOrder) yield break;
-        yield return FirstOrder();
+        yield return Guard(41,"첫 주문",FirstOrder(),41,101,4,5,6,7,28,29,32,33,40,42,102,114,156,157,177);
         if(!NeedsClose) yield break;
+        yield return Guard(8,"첫 마감",FirstClose(),8,52,161);
+        Put(gm,"_canSave",false);
+        if(!NeedsDays) yield break;
+        Section("가속 진행 및 기능 검사");
+        if(Mode=="Hall" && !Yes(gm,"CanServeOrders"))
+            yield return Guard(10,"일차 진행",ProgressDays(),10,11,12,79,170,176,178,179,180,181,182,183,184,185,186,187,188,189,190);
+        else Block("M-008 마감 후 홀 복귀 미완료",10,11,12,79,170,176,178,179,180,181,182,183,184,185,186,187,188,189,190);
+        yield return LaterChecks();
+    }
+
+    IEnumerator FirstClose()
+    {
         Section("마감과 저장");
         Begin(8,"마감 및 저장");
         Call(gm,"CloseBusiness");
         RecordDay();
         yield return Wait(()=>Mode=="Hall","마감 후 홀",30);
-        Verify(8,!Yes(gm,"CheckpointSaveFailed") && Int(ReadSave(save),"completedDays")==1,"1일차 마감 저장");
+        Probe(8,()=>!Yes(gm,"CheckpointSaveFailed") && Int(ReadSave(save),"completedDays")==1,"1일차 마감 저장");
         Probe(161,()=>{ SimulateResume(); return Int(ReadSave(save),"completedDays")==1 && Int(ReadSave(save),"balance")==Int(gm,"Balance"); },"마감 직후 복귀 콜백과 저장 확인");
         Verify(52,Items(orders,"_orders").All(x=>x==null) && !Yes(shoot,"InFlight"),"마감 후 주문 및 발사 상태 초기화");
-        Put(gm,"_canSave",false);
-        Section("가속 진행 및 기능 검사");
-        if(!NeedsDays) yield break;
-        yield return ProgressDays();
-        if(selected.Contains(261)) ManufactureMemory();
-        if(AnyOf(106,107,108,110)) ExtraRecipes(Get(shoot,"_drinkMaker"));
-        if(RangeSelected(115,120)) Settlement();
+    }
+
+    IEnumerator LaterChecks()
+    {
+        if(AnyOf(13,14,80)) yield return Guard(13,"제조 조합",Recipes(),13,14,80);
+        if(selected.Contains(261)) yield return Guard(261,"제조 메모리",ActionStep(ManufactureMemory));
+        if(AnyOf(106,107,108,110)) yield return Guard(106,"추가 제조",ActionStep(()=>ExtraRecipes(Get(shoot,"_drinkMaker"))),106,107,108,110);
+        if(RangeSelected(115,120)) yield return Guard(115,"정산",ActionStep(Settlement),115,116,117,118,119,120);
         if(!NeedsShop) yield break;
-        yield return Shop();
-        if(RangeSelected(218,230)) CheckFeverTiers();
-        if(selected.Contains(262)) yield return PopupObjects();
-        if(selected.Contains(264)) yield return FurnitureObjects();
+        yield return Guard(16,"상점",Shop(),16,17,18,20,27,36,37,59,60,64,158,159,123,124,125,126,128,129,130,131,132,133,134,199);
+        if(RangeSelected(218,230)) yield return Guard(218,"피버 단계",ActionStep(CheckFeverTiers),218,219,220,221,222,223,224,225,226,227,228,229,230);
+        if(selected.Contains(262)) yield return Guard(262,"팝업",PopupObjects());
+        if(selected.Contains(264)) yield return Guard(264,"가구",FurnitureObjects());
         if(!NeedsFriends) yield break;
-        yield return Friends();
-        if(RangeSelected(194,198)) EnglishPanels();
-        if(NeedsSave || NeedsStress) yield return Storage();
-        if(NeedsStress) yield return Stress();
+        yield return Guard(24,"단골",Friends(),19,21,22,23,24,34,35,46,47,54,63,121,160,135,136,137,138,139,140,141,142,143,144,146,147,148,149,150,151,152,153,154,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245);
+        if(RangeSelected(194,198)) yield return Guard(194,"영문 UI",ActionStep(EnglishPanels),194,196,197,198);
+        if(NeedsSave || NeedsStress) yield return Guard(66,"저장",Storage(),66,67,68,69,70,71,72,73,74,75,76,122,127,145,155,163,164,248,249,250,251,252,253,254,255);
+        if(!NeedsStress) yield break;
+        Put(gm,"_canSave",false);
+        if((string)Get(gm,"_savePath")!=save && !StartPath(save))
+        {
+            Begin(67,"QA 슬롯 복구");
+            throw new InvalidOperationException("QA 전용 저장 경로로 복귀 실패");
+        }
+        Put(gm,"_canSave",false);
+        yield return Guard(50,"후반 영업",Stress(),39,48,49,50,51,65,88,169,31,43,45,53,55,61,103,105,111,195,15,30,62,112,113,86,87,171,44,77,78,81,82,85,104,173);
     }
 
     IEnumerator Work()
@@ -1498,7 +1581,10 @@ public partial class MobileAutoTest
         Verify(12,unlock,"기계 9종과 휘핑·업그레이드 해금 시점");
         if(RunHundredDays) Verify(79,daily.Count==100,"100일차 가속 영업");
         else Skip(79,"RunHundredDays 비활성");
-        if(!AnyOf(13,14,80)) yield break;
+    }
+
+    IEnumerator Recipes()
+    {
         Begin(13,"전체 음료 제조기 재료 판정");
         var bad=drinks.Values.Where(d=>!Make(d)).Select(d=>Get(d,"Name").ToString()).ToArray();
         Verify(13,drinks.Count==27 && bad.Length==0,$"{drinks.Count}종 제조기 조합 불일치 "+string.Join("/",bad));
@@ -1663,7 +1749,9 @@ public partial class MobileAutoTest
         int[] zs={-14,-14,-14,-14,8,8,8,-9};
         for(int i=0;i<ids.Length;i++)
         {
-            Check(Try(gm,"TryBuyFurniture",Furniture(ids[i])) && Place(ids[i],xs[i],zs[i]),ids[i]+" 구매와 배치");
+            if(Try(gm,"TryBuyFurniture",Furniture(ids[i])) && Place(ids[i],xs[i],zs[i])) continue;
+            ok=false;
+            Verify(24,false,ids[i]+" 구매와 배치 실패");
         }
         yield return null;
         var dialogue=Get(ui,"GuestDialogue");
@@ -1678,7 +1766,10 @@ public partial class MobileAutoTest
         {
             for(int i=0;i<60 && !Yes(g,"IsRegular");i++)
             {
-                Check(Try(g,"TryStartOrder",0) && Try(g,"TryServe",Get(Get(g,"CurrentOrder"),"CustomerOrder")),"단골 주문");
+                if(Try(g,"TryStartOrder",0) && Try(g,"TryServe",Get(Get(g,"CurrentOrder"),"CustomerOrder"))) continue;
+                ok=false;
+                Verify(24,false,GuestId(g)+" 단골 주문 실패");
+                break;
             }
             ok &= Yes(g,"IsRegular") && (double)Get(g,"Affinity")>=Int(Get(g,"CustomerData"),"RequiredAffinity");
             if((string)Get(Get(g,"CustomerData"),"PreferredFurnitureId")=="bookshelf")
@@ -1954,9 +2045,54 @@ public partial class MobileAutoTest
 
     IEnumerator Stress()
     {
-        if(selected.Contains(39)) yield return Touch();
-        if(AnyOf(48,49)) yield return Boundary();
-        if(RotateDevice && Application.platform==RuntimePlatform.Android)
+        if(selected.Contains(39)) yield return Guard(39,"터치",Touch());
+        if(AnyOf(48,49)) yield return Guard(48,"홀 충돌",Boundary(),48,49);
+        if(RotateDevice) yield return Guard(65,"화면 방향",OrientationCheck());
+        if(selected.Contains(88)) yield return Guard(88,"가구 배치",FurnitureLoad());
+        if(selected.Contains(169)) yield return Guard(169,"화면별 성능",ScreenChecks());
+        if(!NeedsCrowd && !AnyOf(50,51)) yield break;
+        Begin(50,"홀·제조 화면과 카메라 반복");
+        Section("화면 전환",true);
+        Call(hero,"StartBusinessTransition",gm,null,null);
+        yield return Wait(()=>Yes(hero,"IsWalkingDuringBusiness"),"후반 영업 시작");
+        if(AnyOf(50,51)) yield return Guard(50,"카메라 전환",CameraChecks(),50);
+        Begin(51,"제조 화면 진입");
+        if(!Yes(hero,"IsWorking")) yield return Work();
+        Verify(51,Yes(hero,"IsWorking"),"홀 왕복 후 제조 가능");
+        if(selected.Contains(169)) yield return Guard(169,"제조 화면 성능",ManufacturingFrames());
+        if(!NeedsCrowd) yield break;
+        yield return Wait(()=>Yes(gm,"CanServeOrders"),"주문 시작");
+        Put(gm,"_orderDeadline",double.PositiveInfinity);
+        Put(gm,"_closeDeadline",double.PositiveInfinity);
+        if(NeedsSix) yield return Guard(43,"주문 6명 이동",Crowd(),43,45,31,61,103);
+        else if(AnyOf(53,55,195))
+            yield return Guard(53,"첫 카드 표시",Wait(()=>Cards[0] && Cards[0].isActiveAndEnabled,"주문 카드",30),53,55,195);
+        if(AnyOf(53,55,195) && Cards.Length>0 && Cards[0] && Cards[0].isActiveAndEnabled)
+        {
+            if(selected.Contains(195)) yield return Guard(195,"영문 주문",ActionStep(EnglishOrders));
+            if(AnyOf(53,55)) yield return Guard(53,"주문 텍스트",Texts(),53,55);
+        }
+        else Block("표시된 첫 주문 카드 없음",53,55,195);
+        if(AnyOf(105,111))
+        {
+            if(SixReady()) yield return Guard(105,"주문 구분",SecondOrder(),105,111);
+            else Block("주문 카드 6개 미준비",105,111);
+        }
+        if(!NeedsTray) yield break;
+        yield return Guard(15,"트레이",TrayChecks(),15,30,62,112,113);
+        if(!NeedsLoad) yield break;
+        if(AnyOf(87,171))
+        {
+            if(SixReady()) yield return Guard(87,"피버 부하",FeverLoad(),87,171);
+            else Block("6인 주문 미완성으로 부하 측정 불가",87,171);
+        }
+        if(NeedsTraffic) yield return Guard(44,"입퇴장",Traffic(),44,77,78,81,82,85,104,173);
+        if(selected.Contains(86)) yield return Guard(86,"마감 정리",Closing());
+    }
+
+    IEnumerator OrientationCheck()
+    {
+        if(Application.platform==RuntimePlatform.Android)
         {
             Begin(65,"가로 방향 전환");
             changedOrientation=true;
@@ -1972,24 +2108,23 @@ public partial class MobileAutoTest
             Screen.orientation=oldOrientation;
         }
         else Skip(65,"Android에서 RotateDevice 활성화 필요");
-        if(selected.Contains(88))
-        {
-            Begin(88,"상점 가구 전체 배치");
-            Section("가구 상점 9종 배치",true);
-            int count=Items(gm,"Furniture").Count(f=>Yes(f,"placed"));
-            yield return new WaitForSecondsRealtime(3);
-            Verify(88,count>=9 && meters[section].count>0,$"구매 가능 가구 {count}종 "+meters[section].Summary);
-        }
-        if(selected.Contains(169)) yield return ScreenChecks();
-        if(!NeedsCrowd && !AnyOf(50,51)) yield break;
-        Begin(50,"홀·제조 화면과 카메라 반복");
-        Section("화면 전환",true);
-        Call(hero,"StartBusinessTransition",gm,null,null);
-        yield return Wait(()=>Yes(hero,"IsWalkingDuringBusiness"),"후반 영업 시작");
+    }
+    IEnumerator FurnitureLoad()
+    {
+        Begin(88,"상점 가구 전체 배치");
+        Section("가구 상점 9종 배치",true);
+        int count=Items(gm,"Furniture").Count(f=>Yes(f,"placed"));
+        yield return new WaitForSecondsRealtime(3);
+        Verify(88,count>=9 && meters[section].count>0,$"구매 가능 가구 {count}종 "+meters[section].Summary);
+    }
+
+    IEnumerator CameraChecks()
+    {
         bool cams=true;
-        for(int i=0;i<(AnyOf(50,51)?3:0);i++)
+        for(int i=0;i<3;i++)
         {
             yield return Work();
+            if(NeedsSix) ObserveGuests();
             cams &= ((Camera)Get(hero,"_workCamera")).isActiveAndEnabled;
             yield return Wait(()=>Yes(hero,"CanWalkDuringBusiness"),"홀 이동");
             Call(hero,"TryWalkDuringBusiness");
@@ -1997,52 +2132,109 @@ public partial class MobileAutoTest
             cams &= ((Camera)Get(hero,"_hallCamera")).isActiveAndEnabled && Yes(hero,"IsWalkingDuringBusiness");
         }
         Verify(50,cams,"카메라 활성화 3회 전환");
-        yield return Work();
-        Verify(51,Yes(hero,"IsWorking"),"홀 왕복 후 제조 가능");
-        if(selected.Contains(169))
+    }
+    IEnumerator ManufacturingFrames()
+    {
+        yield return PanelFrames("제조");
+        var screens=new[]{"홀","제조","상점","친구 노트"};
+        Verify(169,screens.All(s=>meters.ContainsKey(s) && meters[s].count>0),string.Join(" / ",screens.Select(s=>s+" "+(meters.ContainsKey(s)?meters[s].Summary:"미진입"))));
+    }
+
+    bool SixReady()
+    {
+        var active=Items(orders,"_orders").Where(g=>g!=null).Distinct().ToArray();
+        return active.Length==6 && Cards.Length==6 && Cards.All(c=>c && c.isActiveAndEnabled)
+            && active.All(g=>Visits.Contains(g) && Try(floor,"IsAtOrderSpot",g));
+    }
+
+    readonly Dictionary<object,Vector3> origins=new Dictionary<object,Vector3>();
+    readonly HashSet<object> moved=new HashSet<object>();
+    readonly HashSet<object> alreadyThere=new HashSet<object>();
+    void ObserveGuests()
+    {
+        var visits=Visits;
+        foreach(object guest in (IEnumerable)Get(orders,"_orders"))
         {
-            yield return PanelFrames("제조");
-            var screens=new[]{"홀","제조","상점","친구 노트"};
-            Verify(169,screens.All(s=>meters.ContainsKey(s) && meters[s].count>0),string.Join(" / ",screens.Select(s=>s+" "+(meters.ContainsKey(s)?meters[s].Summary:"미진입"))));
+            if(guest==null || moved.Contains(guest) || !visits.Contains(guest)) continue;
+            var actor=(Component)Get(visits[guest],"Actor");
+            if(!actor) continue;
+            var point=actor.transform.position;
+            if(!origins.TryGetValue(guest,out Vector3 start))
+            {
+                origins.Add(guest,point);
+                if(Try(floor,"IsAtOrderSpot",guest)) alreadyThere.Add(guest);
+            }
+            else if(Vector3.Distance(start,point)>.01f) moved.Add(guest);
         }
-        if(!NeedsCrowd) yield break;
-        yield return Wait(()=>Yes(gm,"CanServeOrders"),"주문 시작");
-        Put(gm,"_orderDeadline",double.PositiveInfinity);
-        Put(gm,"_closeDeadline",double.PositiveInfinity);
-        Begin(43,"주문 6명 이동");
+    }
+
+    IEnumerator Crowd()
+    {
         Section("손님 6명 이동",true);
-        for(int i=0;i<6;i++) { Put(orders,"_orderTimer",10f); Call(orders,"Update"); }
-        var guests=Items(orders,"_orders").Where(x=>x!=null).ToArray();
-        Check(guests.Length==6,"동시 주문 수 "+guests.Length);
-        var positions=guests.Select(g=>((Component)Get(Visits[g],"Actor")).transform).ToArray();
-        var starts=positions.Select(t=>t.position).ToArray();
-        yield return new WaitForSecondsRealtime(.4f);
-        Verify(43,positions.Where((t,i)=>Vector3.Distance(t.position,starts[i])>.01f).Count()==6,"6명 동시 보행");
-        Begin(45,"이동 정체 검사");
-        yield return Wait(()=>Cards.All(card=>card && card.isActiveAndEnabled),"6명 주문 위치 도달",25);
-        Verify(45,guests.All(g=>Try(floor,"IsAtOrderSpot",g)),"25초 내 6명 도착");
-        if(selected.Contains(103)) Verify(103,guests.All(g=>QueuePose(g,.62f)),"6명 원본 크기 62% 및 주문 판정 영역");
-        Put(orders,"_orderTimer",10f); Call(orders,"Update");
-        Verify(31,Items(orders,"_orders").SequenceEqual(guests),"7번째 주문 덮어쓰기 차단");
-        yield return null;
-        Canvas.ForceUpdateCanvases();
-        Verify(61,ScreenLayout(Cards),"주문 카드 6개 안전영역·겹침");
-        if(selected.Contains(195)) EnglishOrders();
-        if(AnyOf(53,55))
+        // 일반 손님 3명 뒤에는 매장에 머무르는 단골의 재주문 시각까지 기다린다.
+        // 주문 간격만 가속하고 단골의 NextAction, 이동 및 주문 자격은 변경하지 않는다.
+        double start=Now, next=start;
+        double until=start+Math.Max(35,Convert.ToDouble(Get(floor,"_reorderSeconds"))+15);
+        object[] guests;
+        while(true)
         {
-            Section("주문 텍스트 검사");
-            yield return Texts();
-        }
-        if(AnyOf(105,111))
-        {
-            CrowdOrders(guests);
-            if(NeedsTray)
+            if(Now>=next)
             {
                 Put(orders,"_orderTimer",10f);
-                yield return Wait(()=>Cards.All(card=>card && card.isActiveAndEnabled),"서빙 후 6인 복귀",30);
+                Call(orders,"Update");
+                next=Now+.2;
             }
+            ObserveGuests();
+            guests=Items(orders,"_orders").Where(g=>g!=null).Distinct().ToArray();
+            if(guests.Length==6) break;
+            if(Now>=until || Int(gm,"CustomerCapacity")<6)
+            {
+                string reason=$"주문 {guests.Length}/6, 이동 {guests.Count(moved.Contains)}/6, 한도 {Int(gm,"CustomerCapacity")}, 대기 {Now-start:F1}초";
+                selected.Add(43);
+                Verify(43,false,reason);
+                Block("M-043 / "+reason,31,45,61,103);
+                yield break;
+            }
+            yield return null;
         }
-        if(!NeedsTray) yield break;
+        double filled=Now;
+        while(Now-filled<25 && !SixReady())
+        {
+            ObserveGuests();
+            yield return null;
+        }
+        ObserveGuests();
+        int walking=guests.Count(moved.Contains);
+        int missed=guests.Count(g=>alreadyThere.Contains(g) && !moved.Contains(g));
+        string detail=$"주문 6/6, 이동 확인 {walking}/6, 주문 충원 {filled-start:F1}초";
+        if(walking<6 && walking+missed==6) Block(detail+$", 관찰 전 도착 {missed}명",43);
+        else Verify(43,walking==6,detail);
+        bool arrived=SixReady() && Now-filled<=25;
+        Begin(45,"주문 위치 도착");
+        at=filled;
+        Verify(45,arrived,$"충원 후 {Now-filled:F1}초, 활성 카드 {Cards.Count(c=>c && c.isActiveAndEnabled)}/6, 도착 제한 25초");
+        Probe(31,()=>{
+            Put(orders,"_orderTimer",10f);
+            Call(orders,"Update");
+            return Items(orders,"_orders").SequenceEqual(guests);
+        },"7번째 주문 덮어쓰기 차단");
+        if(!arrived) { Block("주문 위치 도착 미완료",61,103); yield break; }
+        Probe(103,()=>guests.All(g=>QueuePose(g,.62f)),"6명 원본 크기 62% 및 주문 판정 영역");
+        yield return null;
+        Canvas.ForceUpdateCanvases();
+        Probe(61,()=>ScreenLayout(Cards),"주문 카드 6개 안전영역·겹침");
+    }
+    IEnumerator SecondOrder()
+    {
+        CrowdOrders(Items(orders,"_orders").ToArray());
+        if(AnyOf(87,171))
+        {
+            Put(orders,"_orderTimer",10f);
+            yield return Wait(SixReady,"서빙 후 6인 복귀",35);
+        }
+    }
+    IEnumerator TrayChecks()
+    {
         Begin(15,"에스프레소에 휘핑 적용");
         Section("트레이 6칸",true);
         for(int i=0;i<6;i++)
@@ -2074,7 +2266,9 @@ public partial class MobileAutoTest
             }
             finally { Call(tray,"CancelDrag"); }
         },"트레이 폐기 1잔, 잔액 유지");
-        if(!NeedsLoad) yield break;
+    }
+    IEnumerator FeverLoad()
+    {
         Begin(87,"6인 주문과 피버 부하");
         Section("6인 주문과 피버",true);
         for(int i=0;i<50 && !Yes(gm,"CanActivateFever");i++) Call(gm,"RecordServedOrder",9,1,true);
@@ -2083,9 +2277,9 @@ public partial class MobileAutoTest
         Verify(87,fever && Cards.All(card=>card.isActiveAndEnabled) && meters[section].count>0,meters[section].Summary);
         Verify(171,fever && Cards.All(card=>card.isActiveAndEnabled) && Items(gm,"Furniture").Count(x=>Yes(x,"placed"))>=9
             && meters[section].count>0,"가구 9종·손님 6명·피버 "+meters[section].Summary);
-        Verify(9,play.count>0,$"일반속도 {play.Summary} / Unity 할당 {Profiler.GetTotalAllocatedMemoryLong()/1048576f:F1} MB");
-        if(NeedsTraffic) yield return Traffic();
-        if(!selected.Contains(86)) yield break;
+    }
+    IEnumerator Closing()
+    {
         Begin(86,"마감 잔류 검사");
         Section("마감 정리");
         Call(gm,"CloseBusiness");
@@ -2123,7 +2317,7 @@ public partial class MobileAutoTest
         var objects=new List<int>();
         var trend=new List<string>{"경과초,서빙수,퇴장수,Unity 할당 바이트,활성 GameObject 수"};
         double start=Now, next=start, lastProgress=start;
-        bool crossed=false;
+        bool crossed=false, crossingTimeout=false;
         int departed=0, served=0, previousDeparted=0, previousServed=0;
         int seconds=RunHour?3600:RunHalfHour?1800:selected.Contains(104)?600:0;
         if(!RunHalfHour && !RunHour) Skip(77,"RunHalfHour 비활성");
@@ -2163,8 +2357,14 @@ public partial class MobileAutoTest
                 previousDeparted=departed;
                 interval=new Meter();
             }
-            if(elapsed>=Math.Max(12,seconds) && departed>=(RunThousandGuests?1000:1) && crossed) break;
-            Check(Now-lastProgress<60 && (crossed || elapsed<40),"손님 동선 교차 또는 퇴장 정체");
+            // 교차 관측 실패만으로 진행 중인 장시간 측정까지 버리지 않는다.
+            if(!crossed && !crossingTimeout && elapsed>=40)
+            {
+                crossingTimeout=true;
+                Verify(44,false,$"40초 내 입퇴장 교차 미관측, 서빙 {served}건·퇴장 {departed}건");
+            }
+            if(elapsed>=Math.Max(12,seconds) && departed>=(RunThousandGuests?1000:1) && (crossed || crossingTimeout)) break;
+            Check(Now-lastProgress<60,"60초 동안 손님 퇴장 정체");
             var active=Items(orders,"_orders").ToArray();
             for(int i=0;i<active.Length;i++)
             {

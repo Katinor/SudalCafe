@@ -155,6 +155,9 @@ public partial class MobileAutoTest
             }
             if(selected.Contains(211))
             {
+                Begin(211,"언어 목록 뒤로가기");
+                // 첫 활성화 직후 TMP_Dropdown.Start에서 페이드 처리를 초기화한다.
+                yield return null;
                 var dropdown=(TMP_Dropdown)Get(settings,"_languageDropdown");
                 int value=dropdown.value;
                 dropdown.Show();
