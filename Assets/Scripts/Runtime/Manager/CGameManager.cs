@@ -112,6 +112,8 @@ public class CGameManager : MonoBehaviour
 
     private HashSet<CDrinkSO> _dailyMenu;
     private ITrickCafeIntegration _activeTrickCafe;
+
+    private TrickCafeProgressData _trickCafeProgress = new();       // [추가] 현재 저장 슬롯의 묘기카페 영구 진행 기록입니다.
     public ITrickCafeIntegration TrickCafe { get; private set; }
     public string ActiveTrickCafeStageId { get; private set; }
     public bool IsTrickCafeUnlocked => (!UsesStoryProgression || CompletedStoryDays >= OpeningTutorialLastDay)
@@ -135,6 +137,26 @@ public class CGameManager : MonoBehaviour
     // null은 일반 영업입니다. 상세 해금 규칙 및 유효한 ID 판단은 등록된 시스템이 담당합니다.
     public bool CanSelectTrickCafeStage(string stageId) => stageId == null
         || (!string.IsNullOrEmpty(stageId) && IsTrickCafeUnlocked && TrickCafe.CanSelectStage(stageId));
+
+    /// <summary>
+    /// [추가] 저장된 묘기카페 클리어를 확인합니다.
+    /// </summary>
+    internal bool IsTrickStageCleared(string stageId)
+    {
+        return _trickCafeProgress != null
+            && _trickCafeProgress.IsCleared(stageId);
+    }
+
+    /// <summary>
+    /// [추가] 최초 클리어 스테이지를 현재 슬롯에 기록합니다.
+    /// 실제 정상 마감 판정에서만 호출합니다.
+    /// </summary>
+    internal bool TryRecordTrickStageClear(string stageId)
+    {
+        _trickCafeProgress ??= new TrickCafeProgressData();
+
+        return _trickCafeProgress.TryMarkCleared(stageId);
+    }
 
     private void EndTrickCafeDay()
     {
@@ -418,6 +440,13 @@ public class CGameManager : MonoBehaviour
     private void ApplyCheckpoint(CSaveData data, IReadOnlyList<CMachineSlot> slots,
         Dictionary<string, MachineSaveData> machines)
     {
+        // [추가] 현재 저장 슬롯의 진행 기록을 복원합니다.
+        // 구버전 세이브에 필드가 없다면 빈 진행 기록으로 처리합니다.
+        _trickCafeProgress =
+            data.trickCafeProgress ?? new TrickCafeProgressData();
+
+        _trickCafeProgress.Normalize();     // [추가]null, 중복 및 빈 ID를 정리합니다.
+
         if (machines != null)
         {
             foreach (CMachineSlot slot in slots) slot.Restore(machines[slot.SlotId]);
@@ -582,6 +611,7 @@ public class CGameManager : MonoBehaviour
             version = CSaveManager.Version,
             completedDays = CompletedStoryDays,
             balance = Balance,
+            trickCafeProgress = _trickCafeProgress, // [추가] 묘기카페 클리어 기록을 기존 세이브에 포함합니다.
             waterPlaced = _openingWaterPlaced,
             milkPlaced = _openingMilkPlaced,
             acknowledgedUnlockDay = AcknowledgedUnlockDay,
@@ -961,16 +991,29 @@ public class CGameManager : MonoBehaviour
         _feverCharge = 0;
         _feverDeadline = FeverStartedAt = 0d;
     }
-
+    // [추가] 기존 정상 마감 호출 유지
     public void CloseBusiness()
+    {
+        CloseBusiness(true);
+    }
+
+    public void CloseBusiness(bool countTrickClear)
     {
         if (BusinessState == EBusinessState.Closed) return;
 
+        bool wasOpen = BusinessState == EBusinessState.Open;        // [추가] 실제 영업 중이었는지 먼저 기억합니다.
         BusinessState = EBusinessState.Closed;
         _preparationDeadline = 0d;
         _orderDeadline = 0d;
         _closeDeadline = 0d;
         ResetFever();
+        // [추가] 실제 정상 영업 마감에서만 클리어를 판정합니다.
+        // EndTrickCafeDay 이전이어야 현재 StageSO가 유효합니다.
+        if (countTrickClear && wasOpen && _activeTrickCafe is CTrickCafeManager trickCafe)
+        {
+            // 서빙 수를 전달하여 10잔 목표를 확인합니다.
+            trickCafe.OnBusinessClosing(ServedOrders);
+        }
         EndTrickCafeDay();
         _dailyMenu = null;
         Achievements.RecordDay(CompletedStoryDays);

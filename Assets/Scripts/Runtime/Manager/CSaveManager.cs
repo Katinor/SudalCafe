@@ -28,6 +28,9 @@ public class CSaveData
     public string cafeClosedTrackId;
     [JsonProperty(Required = Required.Default, NullValueHandling = NullValueHandling.Ignore)]
     public List<string> purchasedCafeTrackIds;
+    // [추가] 묘기카페 영구 진행 기록입니다. 기존 저장 파일에 이 항목이 없어도 정상적으로 로드합니다.
+    [JsonProperty(Required = Required.Default, NullValueHandling = NullValueHandling.Ignore)]
+    public TrickCafeProgressData trickCafeProgress;
 }
 
 [Serializable, JsonObject(ItemRequired = Required.Always)]

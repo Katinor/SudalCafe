@@ -102,6 +102,9 @@ public class CShootingManager : MonoBehaviour
     private Material _previewMaterial;
     private readonly Vector3[] _pathPoints = new Vector3[MaxWallContacts + 1];
     private readonly CPoolReflection.Wall[] _pathWalls = new CPoolReflection.Wall[MaxWallContacts + 1];
+    private readonly CTrickCafeMirror[] _pathMirrors = new CTrickCafeMirror[MaxWallContacts + 1];       // [추가] 각 경로 지점의 반사거울을 보관합니다.컵이 접촉하는 거울을 경로 지점별로 기록
+    private CTrickCafeManager _previewTrickCafe;    // [추가] 현재 조준에서 사용 중인 묘기카페 매니저
+    private int _previewGimmickRevision;            // [추가] 거울 내구도 또는 배치 변경을 감지하는 번호
     private int _pathPointCount;
     private ContactResult _pathResult;
     private int _nextPathPoint;
@@ -124,6 +127,8 @@ public class CShootingManager : MonoBehaviour
             enabled = false;
             return;
         }
+
+
 
         _waterPlane = new Plane(Vector3.up, waterCenter);
 
@@ -165,6 +170,96 @@ public class CShootingManager : MonoBehaviour
 
         bounds = Rect.MinMaxRect(waterCenter.x - halfWidth, waterCenter.z - halfLength,
             waterCenter.x + halfWidth, waterCenter.z + halfLength);
+        return true;
+    }
+
+    /// <summary>
+    /// [추가] 반사거울이 풀 내부에 안전하게
+    /// 배치될 수 있는지 검사합니다.
+    /// </summary>
+    internal bool IsTrickMirrorPlacementValid(CTrickCafeMirror mirror)
+    {
+        // 필수 연결 대상이 존재하는지 확인합니다.
+        if (mirror == null || _cup == null || _railCollider == null)
+            return false;
+
+        // 기존 컵의 이동 가능 범위를 가져옵니다.
+        if (!TryGetCupCenterBounds(out Rect centerBounds, out _))
+            return false;
+
+        // 거울의 실제 월드 좌표 범위를 계산합니다.
+        if (!TrickCafePathSolver.TryGetWorldBounds(mirror, out Rect mirrorBounds))
+            return false;
+
+        // 컵과 거울 사이에 필요한 안전 여유값입니다.
+        const float margin = 0.02f;
+
+        // 컵 반경까지 고려한 충돌 여유 범위
+        float clearance = _cupRadius + margin;
+
+        Rect obstacleBounds = Rect.MinMaxRect(
+            mirrorBounds.xMin - clearance,
+            mirrorBounds.yMin - clearance,
+            mirrorBounds.xMax + clearance,
+            mirrorBounds.yMax + clearance);
+
+        // 거울이 풀의 이동 범위를 벗어나지 않는지 확인
+        if (obstacleBounds.xMin <= centerBounds.xMin ||
+            obstacleBounds.xMax >= centerBounds.xMax ||
+            obstacleBounds.yMin <= centerBounds.yMin ||
+            obstacleBounds.yMax >= centerBounds.yMax)
+            return false;
+
+        // 기존 컵 발사 레일의 X 위치를 막지 않도록 검사
+        if (_startPosition.x >= obstacleBounds.xMin && _startPosition.x <= obstacleBounds.xMax)
+            return false;
+
+        // 현재 컵 위치와 거울이 겹치는지 확인
+        Vector2 cupPosition = new Vector2(_cup.position.x, _cup.position.z);
+
+        if (obstacleBounds.Contains(cupPosition)) return false;
+
+        // 기존 레일의 월드 범위를 XZ 평면으로 계산
+        Bounds rail = _railCollider.bounds;
+
+        Rect railXZ = Rect.MinMaxRect(
+            rail.min.x,
+            rail.min.z,
+            rail.max.x,
+            rail.max.z);
+
+        // 거울이 레일과 겹치면 배치하지 않습니다.
+        if (obstacleBounds.Overlaps(railXZ))
+            return false;
+
+        // 현재 설치되어 있는 기계들을 검사합니다.
+        // 영업 시작 시 실행하므로 매 프레임 탐색하지 않습니다.
+        foreach (CMachineSlot slot in _machineSlots)
+        {
+            if (slot == null ||
+                slot.InstalledMachine == null)
+                continue;
+
+            Renderer[] renderers = slot.InstalledMachine.GetComponentsInChildren<Renderer>();
+
+            foreach (Renderer renderer in renderers)
+            {
+                if (!renderer.enabled) continue;
+
+                Bounds machine = renderer.bounds;
+
+                Rect machineXZ = Rect.MinMaxRect(
+                    machine.min.x,
+                    machine.min.z,
+                    machine.max.x,
+                    machine.max.z);
+
+                // 기존 기계와 거울이 겹치면 배치 실패
+                if (obstacleBounds.Overlaps(machineXZ)) return false;
+            }
+        }
+
+        // 위 조건을 모두 통과하면 안전하게 배치 가능
         return true;
     }
 
@@ -1582,6 +1677,50 @@ public class CShootingManager : MonoBehaviour
         _pathPointCount = 0;
         _nextPathPoint = 0;
         _distanceAlongSegment = 0d;
+    }
+
+    /// <summary>
+    /// [추가] 묘기카페 영업 종료 또는 등록 해제 시
+    /// 컵 경로와 기믹 관련 임시 상태를 초기화합니다.
+    /// </summary>
+    internal void ResetTrickCafePath()
+    {
+        // 경로에 저장된 반사거울 참조를 모두 제거합니다.
+        System.Array.Clear(_pathMirrors, 0, _pathMirrors.Length);
+
+        // 기존 조준에서 사용했던 묘기카페 정보 초기화
+        _previewTrickCafe = null;
+
+        // 기믹 변경 번호 초기화
+        _previewGimmickRevision = 0;
+
+        // 컵 발사 속도 초기화
+        _activeLaunchSpeed = 0f;
+
+        // 컵의 반사 횟수 초기화
+        _shotBounceCount = 0;
+
+        // 발사 대기 시간 초기화
+        _launchDelay = 0f;
+
+        // 현재 컵에 담긴 재료를 제거합니다.
+        if (_drinkMaker != null)
+            _drinkMaker.ClearIngredients();
+
+        // 컵이 존재하지 않을 때 안전하게 경로만 정리
+        if (_cup == null)
+        {
+            ClearPath();
+            return;
+        }
+
+        // 기존 컵 초기화 함수 사용
+        ResetCup(_startPosition);
+
+        // ShootingManager가 활성 상태일 때
+        // 다음 컵을 사용할 수 있는 상태로 갱신
+        if (isActiveAndEnabled)
+            RefreshCupAvailability();
     }
 
     private void ResetCup(Vector3 position)
