@@ -68,6 +68,28 @@ namespace SudalCafeQA
             return scene.GetRootGameObjects();
         }
 
+        [TestCase("06_Dal", "Temp_Dal", "Temp_Dal")]
+        [TestCase("07_Bangul", "Temp_Bangul", "Temp_Bangul")]
+        [TestCase("08_Nokdu", "Temp_Nokdu", "Temp_Nokdu")]
+        [TestCase("09_Podo", "Temp_Podo", "Temp_Podo")]
+        [TestCase("12_Bitsol", "Temp_Bitsol", "Temp_Bitsol")]
+        [TestCase("13_Dodam", "Temp_Dodam", "Temp_Dodam")]
+        [TestCase("14_Miru", "Temp_Miru", "Temp_Miru")]
+        [TestCase("52_Bori", "BoriActor", "BoriActor")]
+        [TestCase("54_Gureum", "WolfActor_Lite", "WolfActor")]
+        public void 손님_모델과_초상화_연결(string key, string model, string portrait)
+        {
+            var guest = new SerializedObject(Asset(Root + "CustomerSO/" + key + ".asset"));
+            var actor = Field(guest, "_actorPrefab").objectReferenceValue as Component;
+            var face = Field(guest, "_faceIcon").objectReferenceValue as Sprite;
+            Assert.IsTrue(actor != null && face != null, key + " 모델 또는 초상화 누락");
+            Assert.AreEqual("Assets/Resources/Prefabs/" + model + ".prefab", AssetDatabase.GetAssetPath(actor.gameObject));
+            Assert.AreEqual("Assets/Resources/Images/CustomerFaces/" + portrait + ".png", AssetDatabase.GetAssetPath(face));
+            var renderers = actor.GetComponentsInChildren<Renderer>(true);
+            Assert.IsTrue(renderers.Length > 0 && renderers.All(r => r.sharedMaterials.All(m => m != null)),
+                key + " 렌더러 또는 재질 누락");
+        }
+
         [Test]
         public void TC_001_빌드_첫_활성_씬()
         {
