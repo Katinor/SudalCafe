@@ -114,12 +114,29 @@ namespace SudalCafeQA
         public void TC_015_영업시간과_안내설정()
         {
             var gm = new SerializedObject(ComponentOf(SceneRoots(), "CGameManager"));
-            Assert.IsTrue(Field(gm, "_useOpeningTutorial").boolValue);
-            string[] keys = { "_firstDayDuration", "_secondDayDuration", "_thirdDayDuration",
-                "_fourthDayDuration", "_fifthDayDuration", "_businessDuration", "_closingDuration" };
-            float[] seconds = { 30, 45, 60, 90, 120, 180, 15 };
-            for (int i = 0; i < keys.Length; i++)
-                Assert.AreEqual(seconds[i], Field(gm, keys[i]).floatValue, keys[i]);
+            var errors = new List<string>();
+            if (!Field(gm, "_useOpeningTutorial").boolValue)
+                errors.Add("초반 영업 안내가 꺼져 있습니다.");
+
+            void CheckSeconds(string label, string key, float expected)
+            {
+                float actual = Field(gm, key).floatValue;
+                if (actual != expected)
+                    errors.Add($"{label} ({key}) 기대 {expected}초, 실제 {actual}초");
+            }
+
+            CheckSeconds("1일차", "_firstDayDuration", 30);
+            CheckSeconds("2일차", "_secondDayDuration", 40);
+            CheckSeconds("3일차", "_thirdDayDuration", 50);
+            CheckSeconds("4일차", "_fourthDayDuration", 60);
+            CheckSeconds("5일차", "_fifthDayDuration", 75);
+            CheckSeconds("6일차", "_sixthDayDuration", 90);
+            CheckSeconds("7일차", "_seventhDayDuration", 105);
+            CheckSeconds("8일차", "_eighthDayDuration", 120);
+            CheckSeconds("9일차", "_ninthDayDuration", 150);
+            CheckSeconds("10일차 이후", "_businessDuration", 180);
+            CheckSeconds("마감 정리", "_closingDuration", 15);
+            Assert.IsEmpty(errors, string.Join(Environment.NewLine, errors));
         }
 
         // 음료 파일명, 화면 이름, 기본가, 기본 재료, 마지막 토핑
