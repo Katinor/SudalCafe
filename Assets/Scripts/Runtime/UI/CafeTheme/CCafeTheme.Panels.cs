@@ -364,7 +364,14 @@ public sealed partial class CCafeTheme
 
         else
         {
-            SetBackground(tag, "PlainTab");
+            if (TryGetGuestColor(speaker, out var color))
+            {
+                SetBackground(tag, "Tag");
+                tag.GetComponent<Image>().color = color;
+            }
+            else
+                SetBackground(tag, "PlainTab");
+
             LayoutLabel(tag, "Speaker", 0, 0, 136, 34, 21, _INK).maxVisibleCharacters = int.MaxValue;
         }
 

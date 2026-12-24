@@ -135,6 +135,20 @@ public sealed partial class CCafeTheme
         }
     }
 
+    private static bool TryGetGuestColor(string name, out Color color)
+    {
+        if (_guestColors.Count == 0)
+        {
+            foreach (var profile in Resources.LoadAll<CCustomerSO>("SODatas/CustomerSO"))
+            {
+                _guestColors[profile.CustomerName] = profile.MainColor;
+                _guestColors[profile.KoreanName] = profile.MainColor;
+            }
+        }
+
+        return _guestColors.TryGetValue(name, out color);
+    }
+
     private static void LayoutOrder(Image image)
     {
         var panel = image.rectTransform;
@@ -145,19 +159,10 @@ public sealed partial class CCafeTheme
         if (text == null)
             return;
 
-        if (_guestColors.Count == 0)
-        {
-            foreach (var profile in Resources.LoadAll<CCustomerSO>("SODatas/CustomerSO"))
-            {
-                _guestColors[profile.CustomerName] = profile.MainColor;
-                _guestColors[profile.KoreanName] = profile.MainColor;
-            }
-        }
-
         float direction = flipped ? -1 : 1;
         var label = LayoutLabel(panel, "Customer Name", -96 * direction, -27, 81, 23, 17, _INK, scaleX: direction);
         var tag = LayoutDecoration(panel, "Badge", "Tag", -96 * direction, -27, 90, 28, true);
-        tag.color = _guestColors.TryGetValue(label.text, out var color) ? color : new Color32(249, 190, 108, 255);
+        tag.color = TryGetGuestColor(label.text, out var color) ? color : new Color32(249, 190, 108, 255);
         LayoutLabel(panel, "Order Body", -9 * direction, 14, 253, 58, 18, _COFFEE,
             TextAlignmentOptions.Left, direction);
     }

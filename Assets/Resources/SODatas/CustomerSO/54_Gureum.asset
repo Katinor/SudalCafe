@@ -15,7 +15,7 @@ MonoBehaviour:
   _customerID: 54
   _customerName: "\uAD6C\uB984"
   _species: "\uB291\uB300"
-  _mainColor: {r: 0.93333334, g: 0.8509804, b: 0.70980394, a: 1}
+  _mainColor: {r: 0.70588235, g: 0.72941176, b: 0.78431373, a: 1}
   _actorPrefab: {fileID: 6892468954484837539, guid: 399c723886fcd3241a11c7fed8b3371f, type: 3}
   _faceIcon: {fileID: 21300000, guid: a887f35679d5c9a40b6dd71dfb3911a3, type: 3}
   _isSpecialCustomer: 1
