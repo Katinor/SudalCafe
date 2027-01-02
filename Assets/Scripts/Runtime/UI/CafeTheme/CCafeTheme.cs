@@ -474,7 +474,6 @@ public sealed partial class CCafeTheme : MonoBehaviour
                 return;
             case "Sound Panel":
                 _dynamicImages.Add((image, name));
-                ApplySprite(image, "MixerPaper");
                 LayoutSettings(rect);
 
                 return;

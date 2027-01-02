@@ -169,7 +169,7 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment frag
-            #pragma multi_compile_local_fragment _ SEPARATE_CONTACT_SHADE
+            #pragma multi_compile_local_fragment _ SEPARATE_CONTACT_SHADE LIGHTWEIGHT_FINISH
 
             float4 _RoomMin;
             float4 _RoomMax;
@@ -272,7 +272,7 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
 
             float4 frag(v2f_img i) : SV_Target
             {
-            #if defined(SEPARATE_CONTACT_SHADE)
+            #if defined(SEPARATE_CONTACT_SHADE) || defined(LIGHTWEIGHT_FINISH)
                 return float4(RoomFog(i), 1);
             #else
                 return float4(RoomFog(i), BlurShade(i.uv).r);
@@ -362,7 +362,7 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment frag
-            #pragma multi_compile_local_fragment _ SEPARATE_CONTACT_SHADE
+            #pragma multi_compile_local_fragment _ SEPARATE_CONTACT_SHADE LIGHTWEIGHT_FINISH
 
             static const float BACKGROUND_INK_CLASS = 6;
             static const float GUEST_INK_CLASS = 8;
@@ -426,8 +426,14 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
                     float2 threshold = cls > 6.5 ? float2(.05, .11) : float2(.006, .02);
                     float depthScale = rcp(max(-p0.z, .3));
 
+                #if defined(LIGHTWEIGHT_FINISH)
+                    const int stepSize = 2;
+                #else
+                    const int stepSize = 1;
+                #endif
+
                     UNITY_UNROLL
-                    for (int s = 0; s < 8; s++)
+                    for (int s = 0; s < 8; s += stepSize)
                     {
                         float a = s * .7853982;
                         float2 direction = float2(cos(a), sin(a));
@@ -464,6 +470,7 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
 
                 float4 fog = tex2D(_FogTex, uv);
 
+            #if !defined(LIGHTWEIGHT_FINISH)
                 if (cls > .5 && cls != BACKGROUND_INK_CLASS)
                 {
                 #if defined(SEPARATE_CONTACT_SHADE)
@@ -473,15 +480,20 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
                 #endif
                     col *= lerp(_AOTint.rgb, 1, lerp(1, ao, _AOStrength));
                 }
+            #endif
 
-                else if (cls < .5)
+                if (cls < .5)
                 {
                     col = _Backdrop.rgb * (1 - .18 * length(uv - .5));
                 }
 
                 float3 raw = col;
                 col += fog.rgb;
+
+            #if !defined(LIGHTWEIGHT_FINISH)
                 col += tex2D(_GlowTex, uv).rgb * _Glow;
+            #endif
+
                 col *= _Exposure;
                 col = Shoulder(col);
                 float l = dot(col, float3(.2126, .7152, .0722));
@@ -499,9 +511,13 @@ Shader "Hidden/SudalCafe/RoastHouse/Screen Finish"
                     length((uv - .5) * float2(_InkRes.x / _InkRes.y, 1) * 1.05));
                 col = saturate(col);
 
+            #if defined(LIGHTWEIGHT_FINISH)
+                return float4(col, 1);
+            #else
                 float3 display = LinearToGammaSpace(col) + (Noise(i.pos.xy) - .5) / 255;
 
                 return float4(GammaToLinearSpace(saturate(display)), 1);
+            #endif
             }
             ENDCG
         }
