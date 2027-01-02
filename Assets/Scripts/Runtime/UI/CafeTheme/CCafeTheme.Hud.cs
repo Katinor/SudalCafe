@@ -260,6 +260,7 @@ public sealed partial class CCafeTheme
 
         if (name == "Fever Clock Card")
         {
+            _feverClock = image.rectTransform;
             var status = image.transform.Find("Fever Status").GetComponent<TMP_Text>();
             bool active = manager != null && (manager.CanActivateFever || manager.IsFeverActive);
             bool secondRow = _mobileScale > 1.28f;
@@ -273,8 +274,10 @@ public sealed partial class CCafeTheme
 
         if (_optionSwitches.TryGetValue(image, out var option))
         {
-            ApplySprite(image, option.toggle.isOn ? option.on : option.off);
-            image.color = Color.white;
+            bool on = option.toggle.isOn;
+            ApplySprite(image, on ? "SwitchOn" : "SwitchOff");
+            option.label.rectTransform.anchoredPosition = new Vector2(on ? -14f : 14f, 0f);
+            image.color = option.toggle.interactable ? Color.white : new Color32(200, 194, 182, 255);
 
             return;
         }
@@ -283,9 +286,14 @@ public sealed partial class CCafeTheme
         {
             bool unlocked = CSoundManager.Instance?.IsBandInstrumentUnlocked(band.instrument) == true;
             bool playing = CSoundManager.Instance?.IsBandInstrumentEnabled(band.instrument) == true;
-            ApplySprite(image, playing ? band.on : band.off);
-            image.color = unlocked ? Color.white : new Color32(222, 211, 194, 255);
-            if (band.locked.activeSelf == unlocked) band.locked.SetActive(!unlocked);
+            bool translated = CLocale.Language == "en";
+            ApplySprite(image, translated ? "Card" : playing ? band.on : band.off);
+            image.color = unlocked ? Color.white : new Color32(232, 224, 205, 255);
+            bool locked = !unlocked && !translated;
+
+            if (band.label.enabled != translated) band.label.enabled = translated;
+            if (band.icon.activeSelf != translated) band.icon.SetActive(translated);
+            if (band.locked.activeSelf != locked) band.locked.SetActive(locked);
 
             return;
         }
@@ -296,7 +304,7 @@ public sealed partial class CCafeTheme
                 FitSettingsPanel(image.rectTransform, 520, 286);
                 break;
             case "Sound Panel":
-                FitSettingsPanel(image.rectTransform, 860, 566);
+                FitSoundPanel(image.rectTransform);
                 break;
             case "Opening Tutorial Dialogue":
                 LayoutTutorial(image);
@@ -341,7 +349,12 @@ public sealed partial class CCafeTheme
                 bool daytime = manager != null && manager.BusinessState != EBusinessState.Closed;
                 DrawHud(image, daytime ? "Sunny" : "Balance", 1073, 7, TextAnchor.UpperRight);
 
-                if (_dayLabel != null)
+                if (_dayLabel == null) break;
+
+                if (UnityEngine.Device.Application.isMobilePlatform)
+                    Fit(_dayLabel.rectTransform, 1144, 58, 104, 28, TextAnchor.UpperRight);
+
+                else
                     Fit(_dayLabel.rectTransform, 1127, 70, 114, 30, TextAnchor.UpperRight);
 
                 break;
@@ -413,7 +426,9 @@ public sealed partial class CCafeTheme
             rect.anchorMin = rect.anchorMax = rect.pivot = Vector2.one * 0.5f;
             rect.anchoredPosition = new Vector2(-8, 6);
             rect.sizeDelta = new Vector2(118, 31);
-            label.alignment = TextAlignmentOptions.Center;
+            label.alignment = UnityEngine.Device.Application.isMobilePlatform
+                ? TextAlignmentOptions.Midline
+                : TextAlignmentOptions.Center;
             label.fontSize = 18;
             label.enableAutoSizing = false;
         }

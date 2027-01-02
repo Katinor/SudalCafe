@@ -39,6 +39,8 @@ public class CScreenFinish : MonoBehaviour
     private const string _LEAVES = "_SURFACE_LEAVES";
     private const string _HEIGHT_CUT = "ROOM_HEIGHT_CUT";
     private const string _SEPARATE_SHADE = "SEPARATE_CONTACT_SHADE";
+    private const string _LIGHT_FINISH = "LIGHTWEIGHT_FINISH";
+    private const string _BLOOM_PREF = "SudalCafe.Graphics.Bloom";
     private const float _TOP_VIEW_THRESHOLD = .94f;
     private const float _INK_REFERENCE_HEIGHT = 1050f;
     private const int _CONTACT_SHADE_PASS = 0;
@@ -55,7 +57,9 @@ public class CScreenFinish : MonoBehaviour
     private const int _WORK_SHADE_HEIGHT = 225;
 #else
     private const int _MAX_SHADE_HEIGHT = 540;
+    private const int _REDUCED_SHADE_HEIGHT = 360;
 #endif
+    private const int _LOW_FOG_HEIGHT = 135;
     private const int _GLOW_LEVELS = 6;
     private const int _UI_LAYER = 5;
     private const float _OTTER_INK_CLASS = 2f;
@@ -176,6 +180,7 @@ public class CScreenFinish : MonoBehaviour
     [Tooltip("배경 색상")]
     [SerializeField, ColorUsage(false, true)] private Color _backdrop = new Color(0.3003f, 0.24f, 0.1668f);
 
+    private static bool _bloomEnabled = true;
     private readonly List<Renderer> _ceilings = new List<Renderer>();
     private readonly List<Renderer> _contours = new List<Renderer>();
     private readonly List<Renderer> _hiddenRenderers = new List<Renderer>();
@@ -191,6 +196,7 @@ public class CScreenFinish : MonoBehaviour
     private static CScreenFinish _menuView;
     private double _nextMenuFrame;
     private RenderTexture _menuBackground;
+    private EGraphicsQuality _menuQuality;
     private Matrix4x4 _menuProjection;
     private Matrix4x4 _menuTransform;
     private int _cullingMask;
@@ -198,6 +204,7 @@ public class CScreenFinish : MonoBehaviour
 #endif
     private RenderTextureFormat _lightFormat;
     private bool _separateShade;
+    private bool _lightweight;
     private Material _finish;
     private Renderer _floor;
     private Material _floorMaterial;
@@ -220,6 +227,8 @@ public class CScreenFinish : MonoBehaviour
     private float _nextRendererRefresh;
     private Renderer[] _renderers;
 
+    public static bool BloomEnabled => _bloomEnabled && !CMobileDisplay.IsLowQuality;
+
     internal CWindowCulling Windows { private get; set; }
     internal CRoomLighting Room => _cutAboveHeight ? null : _room;
 
@@ -231,7 +240,9 @@ public class CScreenFinish : MonoBehaviour
         _lightFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float)
             ? RenderTextureFormat.RGB111110Float
             : RenderTextureFormat.ARGBHalf;
-        _inkCommands = new CommandBuffer { name = "Ink Normals" };
+
+        if (CreateMaterials()) _inkCommands = new CommandBuffer { name = "Ink Normals" };
+
         _nextRendererRefresh = 0f;
     }
 
@@ -264,9 +275,13 @@ public class CScreenFinish : MonoBehaviour
 
         if (_finish != null) ReleaseObject(_finish);
 
+        _finish = null;
+
         for (int i = 0; i < _normalMaterials.Length; i++)
         {
             if (_normalMaterials[i] != null) ReleaseObject(_normalMaterials[i]);
+
+            _normalMaterials[i] = null;
         }
 
         _inkDraws.Clear();
@@ -293,7 +308,8 @@ public class CScreenFinish : MonoBehaviour
 
     private bool CanReuseBackground()
     {
-        return HasMatchingBackground && _camera.isActiveAndEnabled && CanCacheMenu
+        return HasMatchingBackground && _menuQuality == CMobileDisplay.Quality
+            && _camera.isActiveAndEnabled && CanCacheMenu
             && (IsWorkView || Time.unscaledTimeAsDouble + Time.unscaledDeltaTime * .5 < _nextMenuFrame)
             && _menuProjection == _camera.projectionMatrix && _menuTransform == _camera.worldToCameraMatrix;
     }
@@ -340,7 +356,7 @@ public class CScreenFinish : MonoBehaviour
 
         Vector4 cut = _cutAboveHeight ? new Vector4(1f, _cutHeight, 0f, 0f) : Vector4.zero;
         Shader.SetGlobalVector(_ROOM_CUT_ID, cut);
-        Shader.SetGlobalFloat(_MESH_INK_OFF_ID, 1f);
+        Shader.SetGlobalFloat(_MESH_INK_OFF_ID, _inkCommands != null ? 1f : 0f);
 
         if (!_cutAboveHeight)
         {
@@ -354,6 +370,8 @@ public class CScreenFinish : MonoBehaviour
         }
 
         Shader.EnableKeyword(_HEIGHT_CUT);
+
+        if (_inkCommands == null) UpdateRenderers();
 
         if (IsWorkView && _floor != null) ApplyWorkFloor();
 
@@ -377,12 +395,25 @@ public class CScreenFinish : MonoBehaviour
         _hiddenRenderers.Add(target);
     }
 
+    private bool CanShareScaledDepth(int width, int height)
+    {
+        return CMobileDisplay.Lightweight3DEnabled && _camera.allowDynamicResolution
+            && _camera.targetTexture == null && _camera.rect == new Rect(0f, 0f, 1f, 1f)
+            && width > 0 && height > 0 && width <= _camera.pixelWidth && height <= _camera.pixelHeight;
+    }
+
     private bool CanShareDepth()
     {
+        int width = _camera.scaledPixelWidth;
+        int height = _camera.scaledPixelHeight;
+        if (width <= 0 || height <= 0) return false;
+
+        bool matches = width == _camera.pixelWidth && height == _camera.pixelHeight;
+
         return _room != null && _otterRoot != null && _camera.cameraType == CameraType.Game
             && _camera.actualRenderingPath == RenderingPath.Forward
-            && _camera.pixelWidth == _camera.scaledPixelWidth && _camera.pixelHeight == _camera.scaledPixelHeight
-            && EnsureMaterials();
+            && (matches || CanShareScaledDepth(width, height))
+            && _inkCommands != null;
     }
 
     internal bool TryShareOtterDepth(Transform caster)
@@ -545,7 +576,7 @@ public class CScreenFinish : MonoBehaviour
 
         if (!_shareCameraDepth && !_shareOtterDepth) return;
 
-        PrepareInk(_camera.pixelWidth, _camera.pixelHeight, Windows);
+        PrepareInk(_camera.scaledPixelWidth, _camera.scaledPixelHeight, Windows);
 
         if (_shareCameraDepth) _inkCommands.SetGlobalTexture(_CAMERA_DEPTH_ID, _inkDepth);
 
@@ -675,17 +706,14 @@ public class CScreenFinish : MonoBehaviour
         }
     }
 
-    private const string BloomPreference = "SudalCafe.Graphics.Bloom";
-    public static bool BloomEnabled { get; private set; } = true;
-
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void LoadBloomPreference()
-        => BloomEnabled = PlayerPrefs.GetInt(BloomPreference, 1) != 0;
+        => _bloomEnabled = PlayerPrefs.GetInt(_BLOOM_PREF, 1) != 0;
 
     public static void SetBloomEnabled(bool enabled)
     {
-        BloomEnabled = enabled;
-        PlayerPrefs.SetInt(BloomPreference, enabled ? 1 : 0);
+        _bloomEnabled = enabled;
+        PlayerPrefs.SetInt(_BLOOM_PREF, enabled ? 1 : 0);
         PlayerPrefs.Save();
     }
 
@@ -704,7 +732,7 @@ public class CScreenFinish : MonoBehaviour
         }
 #endif
 
-        if (!EnsureMaterials())
+        if (_inkCommands == null)
         {
             ReleaseInk();
 
@@ -719,8 +747,18 @@ public class CScreenFinish : MonoBehaviour
 
         int width = source.width;
         int height = source.height;
-        int halfWidth = Mathf.Max(1, width / 2);
-        int halfHeight = Mathf.Max(1, height / 2);
+
+        if (CMobileDisplay.Lightweight3DEnabled)
+        {
+            int scaledWidth = _camera.scaledPixelWidth;
+            int scaledHeight = _camera.scaledPixelHeight;
+
+            if (CanShareScaledDepth(scaledWidth, scaledHeight))
+            {
+                width = scaledWidth;
+                height = scaledHeight;
+            }
+        }
 
         if (_inkDepth != null && (_inkDepth.width != width || _inkDepth.height != height)) ReleaseInk();
 
@@ -734,19 +772,28 @@ public class CScreenFinish : MonoBehaviour
 
         SetFrameValues(width, height, _inkColor, _inkDepth);
 
+        int halfWidth = Mathf.Max(1, width / 2);
+        int halfHeight = Mathf.Max(1, height / 2);
+        SetLightweightFinish(CMobileDisplay.IsLowQuality);
+        bool reduced = CMobileDisplay.Quality != EGraphicsQuality.High;
         int maxShadeHeight = _MAX_SHADE_HEIGHT;
-        int glowDivisor = 1;
+        int glowDivisor = reduced ? 2 : 1;
+
+        if (_lightweight) maxShadeHeight = _LOW_FOG_HEIGHT;
+
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
-        if (IsWorkView)
+        else if (IsWorkView)
         {
             maxShadeHeight = _WORK_SHADE_HEIGHT;
             glowDivisor = 2;
         }
 
-        else if (!_cutAboveHeight && _room != null && _room.Evening > 0f)
+        else if (reduced || (!_cutAboveHeight && _room != null && _room.Evening > 0f))
         {
             maxShadeHeight = _EVENING_SHADE_HEIGHT;
         }
+#else
+        else if (reduced) maxShadeHeight = _REDUCED_SHADE_HEIGHT;
 #endif
         int shadeHeight = Mathf.Min(halfHeight, maxShadeHeight);
         int shadeWidth = Mathf.Max(1, Mathf.RoundToInt(halfWidth * (float)shadeHeight / halfHeight));
@@ -776,6 +823,7 @@ public class CScreenFinish : MonoBehaviour
 
             _nextMenuFrame = Time.unscaledTimeAsDouble + _HALL_MENU_INTERVAL;
             _menuView = this;
+            _menuQuality = CMobileDisplay.Quality;
             _menuProjection = _camera.projectionMatrix;
             _menuTransform = _camera.worldToCameraMatrix;
             output = _menuBackground;
@@ -976,8 +1024,36 @@ public class CScreenFinish : MonoBehaviour
         _finish.SetVector(_BACKDROP_ID, (Vector4)_backdrop);
     }
 
+    private void SetLightweightFinish(bool enabled)
+    {
+        if (_lightweight == enabled) return;
+
+        _lightweight = enabled;
+
+        if (enabled)
+        {
+            if (_separateShade) _finish.DisableKeyword(_SEPARATE_SHADE);
+
+            _finish.EnableKeyword(_LIGHT_FINISH);
+        }
+
+        else
+        {
+            _finish.DisableKeyword(_LIGHT_FINISH);
+
+            if (_separateShade) _finish.EnableKeyword(_SEPARATE_SHADE);
+        }
+    }
+
     private RenderTexture RenderLighting(RenderTexture inkColor, int width, int height, out RenderTexture shade)
     {
+        if (_lightweight)
+        {
+            shade = null;
+
+            return RenderFog(inkColor, width, height, _lightFormat);
+        }
+
         shade = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.RGHalf);
         RenderTexture blur = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.RGHalf);
         shade.filterMode = FilterMode.Point;
@@ -1001,10 +1077,17 @@ public class CScreenFinish : MonoBehaviour
         }
 
         RenderTextureFormat format = _separateShade ? _lightFormat : RenderTextureFormat.ARGBHalf;
+        RenderTexture fog = RenderFog(blur, width, height, format);
+        RenderTexture.ReleaseTemporary(blur);
+
+        return fog;
+    }
+
+    private RenderTexture RenderFog(RenderTexture source, int width, int height, RenderTextureFormat format)
+    {
         RenderTexture fog = RenderTexture.GetTemporary(width, height, 0, format);
         fog.filterMode = FilterMode.Bilinear;
-        Graphics.Blit(blur, fog, _finish, _SHAFT_PASS);
-        RenderTexture.ReleaseTemporary(blur);
+        Graphics.Blit(source, fog, _finish, _SHAFT_PASS);
 
         return fog;
     }
@@ -1139,10 +1222,13 @@ public class CScreenFinish : MonoBehaviour
         return 0;
     }
 
-    private bool EnsureMaterials()
+    private static bool IsSupported(Shader shader)
     {
-        if (_finish != null && _normalMaterials[0] != null) return true;
+        return shader != null && shader.isSupported && shader.name != "Hidden/InternalErrorShader";
+    }
 
+    private bool CreateMaterials()
+    {
         Shader finishShader = _finishShader != null
             ? _finishShader
             : Shader.Find("Hidden/SudalCafe/RoastHouse/Screen Finish");
@@ -1150,9 +1236,17 @@ public class CScreenFinish : MonoBehaviour
             ? _normalsShader
             : Shader.Find("Hidden/SudalCafe/RoastHouse/Screen Normals");
 
-        if (finishShader == null || normalsShader == null || _inkCommands == null) return false;
+        if (!IsSupported(finishShader)) return false;
+
+        if (!IsSupported(normalsShader))
+        {
+            normalsShader = Resources.Load<Shader>("Shaders/ScreenNormalsLite");
+
+            if (!IsSupported(normalsShader)) return false;
+        }
 
         _finish = new Material(finishShader) { hideFlags = HideFlags.HideAndDontSave };
+        _lightweight = false;
         _separateShade = !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf);
 
         if (_separateShade) _finish.EnableKeyword(_SEPARATE_SHADE);

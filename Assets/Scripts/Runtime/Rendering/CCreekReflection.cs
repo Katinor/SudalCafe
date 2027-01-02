@@ -12,6 +12,9 @@ public class CCreekReflection : MonoBehaviour
 #if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
     private const float _REFLECTION_TOLERANCE_PIXELS = .125f;
 #endif
+    private const float _REDUCED_SCALE = .75f;
+    private const float _LOW_SCALE = .5f;
+    private const int _REDUCED_IDLE_RATE = 12;
     private static readonly int _REFLECTION_ID = Shader.PropertyToID("_ReflectionTex");
 
     [SerializeField, Min(64)] private int _width = 672;
@@ -46,6 +49,10 @@ public class CCreekReflection : MonoBehaviour
         if (_source != null || source.cameraType != CameraType.Game || source.orthographic) return;
 
         if (_exterior == null || _glass == null || !source.TryGetComponent(out CScreenFinish finish)) return;
+
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+        if (CScreenFinish.HasMenuBackground(source.gameObject)) return;
+#endif
 
         CRoomLighting room = finish.Room;
 
@@ -84,6 +91,24 @@ public class CCreekReflection : MonoBehaviour
 
         if (_mirror == null) CreateMirror();
 
+        float scale = CMobileDisplay.Quality switch
+        {
+            EGraphicsQuality.Medium => _REDUCED_SCALE,
+            EGraphicsQuality.Low => _LOW_SCALE,
+            _ => 1f
+        };
+
+        int width = Mathf.Max(1, Mathf.RoundToInt(_width * scale));
+        int height = Mathf.Max(1, Mathf.RoundToInt(_height * scale));
+        int frameRate = scale < 1f ? Mathf.Min(_idleFrameRate, _REDUCED_IDLE_RATE) : _idleFrameRate;
+
+        if (_reflection.width != width || _reflection.height != height)
+        {
+            _reflection.Release();
+            _reflection.width = width;
+            _reflection.height = height;
+        }
+
         position.y = 2f * surfaceY - position.y;
         Vector3 forward = Vector3.Reflect(source.transform.forward, Vector3.up);
 
@@ -106,7 +131,7 @@ public class CCreekReflection : MonoBehaviour
 
         else _mirror.ResetCullingMatrix();
 
-        _nextUpdate = Time.time + 1f / Mathf.Max(1, _idleFrameRate);
+        _nextUpdate = Time.time + 1f / Mathf.Max(1, frameRate);
 
         _surface.forceRenderingOff = true;
 
